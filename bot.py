@@ -16195,7 +16195,7 @@ async function openAdminModerationDetail(id,initData){
   const photoKeys=Array.isArray(x.photo_keys)?x.photo_keys:[];
   const imgs=photos.map((url,index)=>`<div data-moderation-photo-tile style="position:relative;min-width:0"><img data-moderation-photo="${index}" alt="Фото ${index+1}" style="display:block;width:100%;aspect-ratio:1;object-fit:cover;border-radius:12px;background:#f3f6fa"><button type="button" data-remove-moderation-photo="${index}" data-photo-key="${esc(photoKeys[index]||'')}" aria-label="Удалить фото ${index+1}" style="position:absolute;top:6px;right:6px;width:25px;height:25px;display:grid;place-items:center;border:1px solid #ffffff99;border-radius:8px;background:#263445b8;color:#fff;padding:0;font-size:14px;line-height:1;font-weight:600;box-shadow:0 1px 4px #0002">×</button><span data-photo-number style="position:absolute;bottom:5px;left:6px;background:#142033c9;color:white;border-radius:8px;padding:2px 6px;font-size:12px">${index+1}</span></div>`).join('');
   const detailLabels={
-   make:'Марка автомобиля',area:'Площадь',floor:'Этаж',rooms:'Количество комнат',year:'Год выпуска',
+   make:'Марка автомобиля',area:'Площадь',floor:'Этаж',rooms:'Количество комнат',rooms_count:'Количество комнат',memory:'Память',year:'Год выпуска',
    mileage:'Пробег',make_model:'Марка и модель',brand_model:'Модель',
    condition:'Состояние',age:'Возраст',breed:'Порода',gender:'Пол',
    service:'Услуга',experience:'Опыт',requirements:'Требования',
@@ -16206,8 +16206,13 @@ async function openAdminModerationDetail(id,initData){
    brand:'Бренд',model:'Модель',storage:'Память',ram:'Оперативная память',
    processor:'Процессор',screen:'Экран',drivetrain:'Привод',fuel_type:'Тип топлива',engine_volume:'Объём двигателя',power:'Мощность',doors:'Количество дверей',seats:'Количество мест',address:'Адрес',phone:'Телефон',salary:'Зарплата',schedule:'График работы',employment_type:'Тип занятости',education:'Образование',language:'Язык',weight:'Вес',height:'Рост',length:'Длина',width:'Ширина',availability:'Наличие'
   };
-  const editableDetails=x.details&&typeof x.details==='object'?Object.entries(x.details).filter(([k,v])=>v!==null&&v!==undefined&&typeof v!=='object'):[];
-  const numericFields=new Set(['area','floor','rooms','year','mileage','engine_volume','engine','power','doors','seats','salary','weight','height','length','width','experience']);
+  const rawDetails=x.details&&typeof x.details==='object'?x.details:{};
+  const hasSplit=(first)=>[first,'model'].every(k=>typeof rawDetails[k]==='string'&&rawDetails[k].trim());
+  const aliasPairs={rooms_count:'rooms',fuel:'fuel_type',storage:'memory'};
+  const aliasNorm=v=>String(v??'').trim().toLowerCase();
+  const isDuplicateAlias=k=>Object.prototype.hasOwnProperty.call(aliasPairs,k)&&aliasNorm(rawDetails[k])!==''&&aliasNorm(rawDetails[k])===aliasNorm(rawDetails[aliasPairs[k]]);
+  const editableDetails=Object.entries(rawDetails).filter(([k,v])=>v!==null&&v!==undefined&&typeof v!=='object'&&!(k==='make_model'&&hasSplit('make'))&&!(k==='brand_model'&&hasSplit('brand'))&&!isDuplicateAlias(k));
+  const numericFields=new Set(['area','floor','rooms','rooms_count','year','mileage','engine_volume','engine','power','doors','seats','salary','weight','height','length','width','experience']);
   const detailFields=editableDetails.map(([key,value],i)=>{
    if(key==='rent_period')return `<label style="display:flex;flex-direction:column;gap:5px;font-size:13px;color:#52647b;min-width:0">Период аренды<select data-admin-detail-key="rent_period" data-admin-detail-index="${i}" style="box-sizing:border-box;width:100%;min-width:0;padding:11px;border:1px solid #cbd5e1;border-radius:10px;font-size:16px;line-height:1.3;background:white"><option value="" disabled>Не указан</option><option value="day">Посуточно</option><option value="month">Помесячно</option></select></label>`;
    const label=detailLabels[String(key).toLowerCase()]||String(key).replace(/_/g,' ');
@@ -17458,6 +17463,42 @@ def mini_app_admin_moderation_edit(request_id):
                 new_details[key] = value == "true"
             else:
                 new_details[key] = value.strip()
+        # Synchronize only aliases that were identical before editing; preserve conflicts.
+        for alias, primary in (("rooms_count", "rooms"), ("fuel", "fuel_type"), ("storage", "memory")):
+            if alias not in existing or primary not in existing or primary not in changes or alias in changes:
+                continue
+            old_alias, old_primary = existing[alias], existing[primary]
+            if not isinstance(old_alias, (str, int, float, bool)) or not isinstance(old_primary, (str, int, float, bool)):
+                continue
+            if not str(old_alias).strip() or str(old_alias).strip().lower() != str(old_primary).strip().lower():
+                continue
+            value = new_details[primary]
+            if isinstance(old_alias, str):
+                new_details[alias] = str(value)
+            elif isinstance(old_alias, bool):
+                if not isinstance(value, bool):
+                    return jsonify({"error": "invalid_boolean_detail"}), 400
+                new_details[alias] = value
+            else:
+                try:
+                    number = float(str(value).replace(",", "."))
+                    if not 0 <= number <= 1000000000:
+                        raise ValueError("out of range")
+                    new_details[alias] = int(number) if isinstance(old_alias, int) and number.is_integer() else number
+                except (ValueError, OverflowError):
+                    return jsonify({"error": "invalid_numeric_detail"}), 400
+        # Keep derived display fields synchronized with the editable split fields.
+        for first, combined in (("make", "make_model"), ("brand", "brand_model")):
+            if combined not in existing or not all(isinstance(existing.get(k), str) and existing[k].strip() for k in (first, "model")):
+                continue
+            if not ({first, "model", combined} & changes.keys()):
+                continue
+            if not all(isinstance(new_details.get(k), str) and new_details[k].strip() for k in (first, "model")):
+                return jsonify({"error": "invalid_detail_field", "message": "Марка и модель не должны быть пустыми"}), 400
+            value = f"{new_details[first].strip()} {new_details['model'].strip()}"
+            if len(value) > 180:
+                return jsonify({"error": "invalid_detail_field", "message": "Слишком длинное название модели"}), 400
+            new_details[combined] = value
         updated_data["details"] = new_details
     updated = dict(item)
     updated["data"] = updated_data
