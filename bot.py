@@ -5822,7 +5822,7 @@ def _moderate_publish_locked(
             + esc(validation_error)
             + "\\nИсправьте значение в заявке и повторите публикацию."
         )
-        return
+        return {"validation_error": validation_error}
 
     # Persist a publish-attempt marker BEFORE calling Telegram. If the process
     # stops after Telegram accepts the post but before its response is saved,
@@ -16278,6 +16278,30 @@ async function openAdminModerationDetail(id,initData){
   // Contact can contain a Telegram username in legacy requests. Never show it as a phone.
   box.querySelector('#adminModerationContactText').value=originalPhone;
   box.querySelectorAll('[data-admin-detail-index]').forEach(el=>{const entry=editableDetails[Number(el.dataset.adminDetailIndex)];if(entry)el.value=String(entry[1]??'')});
+  const choices=d.editor_choices||{}, models=choices.models||{};
+  const parentInput=Array.from(box.querySelectorAll('[data-admin-detail-key]')).find(el=>el.dataset.adminDetailKey===choices.parent);
+  const modelInput=box.querySelector('[data-admin-detail-key="model"]');
+  function choiceSelect(input,values){
+   const select=document.createElement('select');for(const attr of input.attributes)select.setAttribute(attr.name,attr.value);
+   input.replaceWith(select);fillChoices(select,values,input.value);return select;
+  }
+  function fillChoices(select,values,current){
+   select.replaceChildren();const empty=new Option('Выберите значение','');select.add(empty);
+   for(const value of values)select.add(new Option(value,value));
+   const match=values.find(v=>String(v).toLowerCase()===String(current).toLowerCase());
+   if(current&&!match)select.add(new Option(current+' (вне каталога)',current));
+   select.value=match||current||'';
+  }
+  if(parentInput&&modelInput&&Object.keys(models).length){
+   const parent=choiceSelect(parentInput,Object.keys(models));
+   const model=choiceSelect(modelInput,models[parent.value]||[]);
+   parent.addEventListener('change',()=>fillChoices(model,models[parent.value]||[],''));
+  }
+  function showValidation(message){
+   const status=box.querySelector('#adminModerationEditStatus');status.textContent=message;status.style.color='#b42318';
+   const keys=/номер|телефон/i.test(message)?['contact']:/марка|марку|производител/i.test(message)?['make','brand',...(/модел/i.test(message)?['model']:[])]:/модел/i.test(message)?['model']:[];
+   for(const key of keys){const el=key==='contact'?box.querySelector('#adminModerationContactText'):box.querySelector('[data-admin-detail-key="'+key+'"]');if(el){el.style.borderColor='#dc2626';el.setAttribute('aria-invalid','true');el.addEventListener('input',()=>{el.style.borderColor='#cbd5e1';el.removeAttribute('aria-invalid')},{once:true});}}
+  }
   // Compare against the exact form state acknowledged by the server, not
   // against normalized response values (which can differ in formatting).
   const moderationFormSnapshot=()=>JSON.stringify({
@@ -16300,8 +16324,8 @@ async function openAdminModerationDetail(id,initData){
    if(newDistrict!==(x.district||''))changes.district=newDistrict;
    // A blank phone field must not erase the Telegram username linked to the owner.
    if(newContact!==originalPhone){
-    if(newContact && !/^\+?[\d\s()\-]+$/.test(newContact)){
-     status.textContent='Укажите номер телефона цифрами, без Telegram-ника';return;
+    if(newContact && !/^\+9955\d{8}$/.test(newContact.replace(/[\s()\-]/g,''))){
+     showValidation('Укажите грузинский мобильный номер: +995 5XX XX XX XX');return;
     }
     if(newContact || originalPhone)changes.contact=newContact;
    }
@@ -16361,9 +16385,9 @@ async function openAdminModerationDetail(id,initData){
    btn.disabled=true;btn.textContent='Обрабатываем…';
    try{
     const rr=await fetch('/api/admin/moderation/'+encodeURIComponent(id)+'/action',{method:'POST',headers:{'Content-Type':'application/json','X-Telegram-Init-Data':initData},body:JSON.stringify({action})});
-    const out=await rr.json().catch(()=>({}));if(!rr.ok)throw new Error(out.message||out.error||'action_failed');
+    const out=await rr.json().catch(()=>({}));if(!rr.ok){if(out.error==='validation_failed')showValidation(out.message);throw new Error(out.message||out.error||'action_failed');}
     modal.style.display='none';await loadAdminModerationQueue(initData,adminModerationPage);
-   }catch(e){btn.disabled=false;btn.textContent=action==='approve'?'Ошибка · повторить':'Ошибка · повторить';alert(e.message||'Не удалось выполнить действие')}
+   }catch(e){btn.disabled=false;btn.textContent=action==='approve'?'✓ Одобрить и опубликовать':'Отклонить';alert(e.message||'Не удалось выполнить действие')}
   }));
  }catch(e){box.innerHTML=`<div class="muted">Не удалось открыть заявку: ${esc(e.message||'ошибка')}</div>`}
 }
@@ -16989,7 +17013,15 @@ def mini_app_admin_moderation_detail(request_id):
                 }
     except Exception as error:
         print("ADMIN AUTHOR LOOKUP:", type(error).__name__)
+    category_key = str(data.get("category_key") or "")
+    subcategory_key = str(data.get("subcategory_key") or "")
+    choices = {}
+    if category_key == "auto" and subcategory_key in {"cars", "suv"}:
+        choices = {"parent":"make", "models":AUTO_FALLBACK_DATA}
+    elif category_key == "tech":
+        choices = {"parent":"brand", "models":{brand:tech_model_options(subcategory_key, brand) for brand in tech_brand_options(subcategory_key)}}
     return jsonify({
+        "editor_choices": choices,
         "author_profile": author_profile,
         "author_counts": author_counts,
         "item": {
@@ -17610,7 +17642,9 @@ def mini_app_admin_moderation_action(request_id):
     except (TypeError, ValueError):
         return jsonify({"error":"invalid_admin"}), 403
     if action == "approve":
-        moderate_publish(int(request_id), admin_id, None)
+        outcome = moderate_publish(int(request_id), admin_id, None)
+        if isinstance(outcome, dict) and outcome.get("validation_error"):
+            return jsonify({"error":"validation_failed", "message":outcome["validation_error"]}), 422
         still_pending = int(request_id) in dict(load_pending_moderation_queue())
         if still_pending:
             return jsonify({"error":"publish_failed","message":"Не удалось опубликовать. Заявка оставлена в очереди."}), 502
