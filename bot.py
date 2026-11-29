@@ -12956,6 +12956,28 @@ body.mm-post-keyboard-open #listingPostView .mm-post-card{max-height:var(--mm-po
 @media(max-width:380px){#homeView #resultsTitle,#homeView #bestSection .section-head h2,#homeView #mmRecentSection .section-head h2{font-size:18px!important}}
 </style>
 
+<style id="mm-similar-rail-fix">
+html body #mmSimilarSection{margin:16px 0 8px!important;min-width:0!important;max-width:100%!important}
+html body #mmSimilarSection .section-head h2{font-size:20px!important;line-height:1.2!important;font-weight:750!important;margin:0 0 8px!important}
+html body #mmSimilarSection .best-row{display:flex!important;grid-template-columns:none!important;gap:8px!important;overflow-x:auto!important;overflow-y:hidden!important;scroll-snap-type:x proximity;scrollbar-width:none;padding:2px 1px 5px!important;min-width:0!important;max-width:100%!important}
+#mmSimilarSection .best-row::-webkit-scrollbar{display:none}
+html body #mmSimilarSection .best-card{position:relative!important;display:flex!important;flex-direction:column!important;flex:0 0 clamp(128px,38vw,170px)!important;width:clamp(128px,38vw,170px)!important;min-width:0!important;max-width:none!important;height:auto!important;min-height:0!important;max-height:none!important;border:1px solid #e7edf3!important;border-radius:12px!important;overflow:hidden!important;scroll-snap-align:start;background:white!important;box-shadow:none!important}
+html body #mmSimilarSection .best-photo{height:100px!important;min-height:100px!important;max-height:100px!important;flex:0 0 100px!important;overflow:hidden!important}
+html body #mmSimilarSection .best-photo img{width:100%!important;height:100%!important;object-fit:cover!important}
+html body #mmSimilarSection .best-body{display:flex!important;flex-direction:column!important;padding:7px 8px 8px!important;height:auto!important;min-height:0!important;max-height:none!important;flex:1 1 auto!important;min-width:0!important}
+html body #mmSimilarSection .card-kickers{position:absolute!important;top:6px!important;left:6px!important;right:39px!important;z-index:2!important;display:flex!important;pointer-events:none;margin:0!important;padding:0!important}
+html body #mmSimilarSection .deal-badge{display:inline-block!important;background:#fff!important;color:#344155!important;border-radius:6px!important;padding:4px 6px!important;font-size:9px!important;font-weight:700!important;line-height:1.2!important;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+html body #mmSimilarSection :is(.best-tag,.card-time,.mm-compact-specs){display:none!important}
+html body #mmSimilarSection .best-price{font-size:16px!important;line-height:20px!important;margin:0 0 2px!important;font-weight:750!important}
+html body #mmSimilarSection .best-title{display:block!important;font-size:12px!important;line-height:16px!important;height:16px!important;min-height:16px!important;max-height:16px!important;white-space:nowrap!important;overflow:hidden!important;text-overflow:ellipsis!important;font-weight:600!important}
+html body #mmSimilarSection .card-meta{display:flex!important;align-items:center!important;min-height:14px!important;margin-top:3px!important;padding:0!important;border:0!important}
+html body #mmSimilarSection .best-loc{display:flex!important;align-items:center!important;gap:4px!important;min-width:0!important;width:100%!important;font-size:10px!important;line-height:14px!important;margin:0!important;color:#64748b!important}
+html body #mmSimilarSection .best-loc svg{display:block!important;width:14px!important;height:14px!important;min-width:14px!important;max-width:14px!important;min-height:14px!important;max-height:14px!important;flex:0 0 14px!important;fill:none!important;stroke:#1478f5!important;stroke-width:2!important}
+html body #mmSimilarSection .best-loc svg :is(path,circle){fill:none!important;stroke:#1478f5!important;stroke-width:2!important}
+html body #mmSimilarSection .best-loc span{min-width:0!important;overflow:hidden!important;text-overflow:ellipsis!important;white-space:nowrap!important}
+html body #mmSimilarSection .fav-btn{width:30px!important;height:30px!important;min-width:30px!important;min-height:30px!important;top:5px!important;right:5px!important;font-size:17px!important;line-height:30px!important}
+html body #mmSimilarSection .mm-premium-empty svg{width:29px!important;height:29px!important;flex:none!important}
+</style>
 <style id="mm-prelaunch-02-2">
 .top .brand .mm-brand-market-row{display:flex!important;align-items:center;gap:3px;width:max-content;max-width:100%}
 #mmAboutOpen{display:inline-flex;align-items:center;justify-content:center;flex:0 0 28px;width:28px;height:28px;padding:3px;border:0;background:transparent;color:#fff;filter:drop-shadow(0 1px 3px #142d50);border-radius:50%}
@@ -21902,7 +21924,10 @@ def mini_app_similar_listings(listing_id):
     for row in rows:
         item = _row_to_listing(row)
         summary = {k: item.get(k) for k in ("id", "title", "price", "price_usd", "currency", "category", "category_key", "category_slug", "subcategory_key", "subcategory_name", "subcategory", "type_key", "deal_type", "listing_type", "type", "published_at")}
-        summary["city_slug"] = cities.get(row.get("city_id"), "")
+        details = item.get("details") or {}
+        summary["details"] = {k: details[k] for k in ("make_model", "vehicle_model", "make", "model", "product_name", "brand_model", "brand", "rooms", "rooms_count", "area", "object_type", "property_type", "service_name", "service", "job_title", "vacancy", "breed", "age") if isinstance(details, dict) and k in details}
+        summary["category_name"] = item.get("category_name")
+        summary["city_slug"] = cities.get(row.get("city_id"), "") or item.get("city_slug") or item.get("city_key") or item.get("city_name") or item.get("city") or ""
         summary["photos"] = [True] if str(row["id"]) in photo_ids else []
         summary["is_favorite"] = int(row["id"]) in favorites
         items.append(summary)
