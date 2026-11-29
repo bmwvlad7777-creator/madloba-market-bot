@@ -12648,6 +12648,9 @@ body.mm-seller-view-open .mm-support-fab{display:none!important;visibility:hidde
 .mm-seller-close{flex:0 0 40px;width:40px;height:40px;border:0;border-radius:12px;background:#eef3f9;color:#176fc9;font-size:28px;font-weight:700;line-height:1}
 .mm-seller-body{min-width:0}
 .mm-seller-profile-card{margin:0 0 16px!important}
+#mmSellerSheet .mm-seller-action{display:block;width:100%;min-height:44px;padding:12px;margin:10px 0;border:1px solid #dce6f3;border-radius:13px;background:#fff;color:#146dd0;font:inherit;font-weight:700;cursor:pointer}
+#mmSellerSheet .mm-seller-action.primary{background:#1475e8;color:#fff;border-color:#1475e8}
+#mmSellerSheet .mm-seller-action[hidden]{display:none!important}
 .mm-seller-list-head{margin:14px 0 10px;font-size:18px;font-weight:900;color:#172033;scroll-margin-top:10px}
 .mm-seller-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;min-width:0}
 .mm-seller-list .card{min-width:0;width:100%;margin:0;cursor:default}
@@ -13718,8 +13721,8 @@ const setPhoto=async(img,i)=>{if(!img)return;if(!x.owner_view){img.src=photoUrl(
 const sellerText={ru:{back:'Назад',member:'Продавец Madloba Market',joined:'На платформе с',active:'Активных объявлений',viewListings:'Посмотреть объявления →',listings:'Объявления продавца',empty:'У продавца пока нет активных объявлений',unknown:'Продавец'},en:{back:'Back',member:'Madloba Market seller',joined:'Member since',active:'Active listings',viewListings:'View listings →',listings:'Seller listings',empty:'No active listings yet',unknown:'Seller'},ka:{back:'უკან',member:'Madloba Market-ის გამყიდველი',joined:'პლატფორმაზე',active:'აქტიური განცხადებები',viewListings:'განცხადებების ნახვა →',listings:'გამყიდველის განცხადებები',empty:'გამყიდველს აქტიური განცხადებები ჯერ არ აქვს',unknown:'გამყიდველი'},uk:{back:'Назад',member:'Продавець Madloba Market',joined:'На платформі з',active:'Активних оголошень',viewListings:'Переглянути оголошення →',listings:'Оголошення продавця',empty:'У продавця поки немає активних оголошень',unknown:'Продавець'}};
 function sellerLabel(key){return (sellerText[state.lang]||sellerText.ru)[key]||sellerText.ru[key]}
 function formatSellerDate(value){if(!value)return '—';const d=new Date(value);if(Number.isNaN(d.getTime()))return '—';return d.toLocaleDateString(state.lang==='ka'?'ka-GE':state.lang==='uk'?'uk-UA':state.lang==='en'?'en-GB':'ru-RU',{year:'numeric',month:'long'})}
-async function openSellerProfile(id){
- if(!id||!$('detailView')?.classList.contains('show'))return;
+async function openSellerProfile(id,standalone=false){
+ if(!/^\d+$/.test(String(id))||(!standalone&&!$('detailView')?.classList.contains('show')))return;
  const previous=document.getElementById('mmSellerSheet');if(previous)previous.remove();
  const lang=state.lang||'ru';
  const labels={
@@ -13729,6 +13732,7 @@ async function openSellerProfile(id){
   uk:{close:'Закрити',loading:'Завантажуємо інформацію про продавця…',member:'Продавець Madloba Market',joined:'На платформі з',active:'Активних оголошень',view:'Переглянути оголошення',listings:'Оголошення продавця',empty:'У продавця поки немає активних оголошень',unknown:'Продавець',failed:'Не вдалося завантажити профіль продавця.'}
  };
  const w=labels[lang]||labels.ru;
+ const actions=({ru:['Все объявления продавца','Поделиться профилем','Показать ещё','Ссылка скопирована','Не удалось выполнить действие'],en:['All seller listings','Share profile','Show more','Link copied','Action failed'],ka:['გამყიდველის ყველა განცხადება','პროფილის გაზიარება','მეტის ჩვენება','ბმული დაკოპირდა','მოქმედება ვერ შესრულდა'],uk:['Усі оголошення продавця','Поділитися профілем','Показати ще','Посилання скопійовано','Не вдалося виконати дію']})[lang]||['Все объявления продавца','Поделиться профилем','Показать ещё','Ссылка скопирована','Не удалось выполнить действие'];
  const overlay=document.createElement('div');
  overlay.id='mmSellerSheet';overlay.className='mm-report-overlay';
  overlay.innerHTML=`<section class="mm-seller-sheet" role="dialog" aria-modal="true" aria-labelledby="mmSellerTitle"><div class="mm-seller-head"><h3 id="mmSellerTitle">${esc(w.member)}</h3><button type="button" class="mm-seller-close" id="mmSellerClose" aria-label="${esc(w.close)}">×</button></div><div id="mmSellerBody" class="mm-seller-body"><div class="empty">${esc(w.loading)}</div></div></section>`;
@@ -13742,17 +13746,24 @@ async function openSellerProfile(id){
   const r=await apiFetch('/api/seller/'+encodeURIComponent(id));
   if(!r.ok)throw new Error('seller_not_found');
   const data=await r.json();
-  if(!document.getElementById('mmSellerSheet'))return;
+  if(!overlay.isConnected)return;
   const seller=data.seller||{};
   const fullName=[seller.first_name,seller.last_name].filter(Boolean).join(' ').trim()||w.unknown;
   const items=Array.isArray(data.items)?data.items:[];
   const body=overlay.querySelector('#mmSellerBody');
-  body.innerHTML=`<div class="seller-profile-card mm-seller-profile-card"><div class="seller-avatar">${esc((fullName[0]||'S').toLocaleUpperCase())}</div><div class="seller-profile-name">${esc(fullName)}</div><div class="seller-profile-sub">${esc(w.member)}</div><div class="seller-profile-stats"><div><strong>${esc(formatSellerDate(seller.created_at))}</strong><span>${esc(w.joined)}</span></div><div class="seller-active-stat" id="mmSellerActiveStat" role="button" tabindex="0" aria-label="${esc(w.view)}"><strong>${esc(data.active_count_label||data.active_count||0)}</strong><span>${esc(w.active)}</span><small class="seller-active-hint">${esc(w.view)}</small></div></div></div><div id="mmSellerExpandable" hidden><div class="mm-seller-list-head" id="mmSellerListHead">${esc(w.listings)}</div><div class="mm-seller-list" id="mmSellerListings">${items.length?items.map(card).join(''):`<div class="empty">${esc(w.empty)}</div>`}</div></div>`;
+  body.innerHTML=`<div class="seller-profile-card mm-seller-profile-card"><div class="seller-avatar">${esc((fullName[0]||'S').toLocaleUpperCase())}</div><div class="seller-profile-name">${esc(fullName)}</div><div class="seller-profile-sub">${esc(w.member)}</div><div class="seller-profile-stats"><div><strong>${esc(formatSellerDate(seller.created_at))}</strong><span>${esc(w.joined)}</span></div><div class="seller-active-stat"><strong>${esc(data.active_count_label||data.active_count||0)}</strong><span>${esc(w.active)}</span></div></div></div><button type="button" id="mmSellerActiveStat" class="mm-seller-action primary">${esc(actions[0])}</button><button type="button" id="mmSellerShare" class="mm-seller-action">${esc(actions[1])}</button><div id="mmSellerExpandable" hidden><div class="mm-seller-list-head" id="mmSellerListHead">${esc(w.listings)}</div><div class="mm-seller-list" id="mmSellerListings">${items.length?items.map(card).join(''):`<div class="empty">${esc(w.empty)}</div>`}</div><button type="button" id="mmSellerMore" class="mm-seller-action" ${data.has_more?'':'hidden'}>${esc(actions[2])}</button></div>`;
   const active=overlay.querySelector('#mmSellerActiveStat');
   const expandable=overlay.querySelector('#mmSellerExpandable');
   const toggleListings=()=>{if(!expandable)return;const opening=expandable.hidden;expandable.hidden=!opening;if(active)active.setAttribute('aria-expanded',String(opening));if(opening){const target=overlay.querySelector('#mmSellerListHead');if(target)target.scrollIntoView({behavior:'smooth',block:'start'})}};
   if(active){active.setAttribute('aria-expanded','false');active.setAttribute('aria-controls','mmSellerExpandable');active.addEventListener('click',toggleListings);active.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();toggleListings()}})}
-  overlay.querySelectorAll('#mmSellerListings [data-fav]').forEach(btn=>btn.addEventListener('click',e=>{e.stopPropagation();toggleFavorite(btn.dataset.fav,btn)}));
+  const list=overlay.querySelector('#mmSellerListings');
+  list.addEventListener('click',e=>{const fav=e.target.closest('[data-fav]');if(fav){e.stopPropagation();toggleFavorite(fav.dataset.fav,fav);return}const price=e.target.closest('[data-mm-price-toggle]');if(price)return;const el=e.target.closest('[data-id]');if(el){close();openDetail(el.dataset.id,!standalone)}});
+  list.querySelectorAll('[data-mm-price-toggle]').forEach(bindPriceToggle);
+  let offset=items.length;
+  const more=overlay.querySelector('#mmSellerMore');
+  more.onclick=async()=>{more.disabled=true;try{const r=await apiFetch('/api/seller/'+encodeURIComponent(id)+'?offset='+offset);if(!r.ok)throw 0;const d=await r.json();if(!overlay.isConnected)return;const next=Array.isArray(d.items)?d.items:[];const known=new Set(Array.from(list.querySelectorAll('[data-id]'),el=>el.dataset.id));const fragment=document.createElement('div');fragment.innerHTML=next.filter(x=>!known.has(String(x.id))).map(card).join('');fragment.querySelectorAll('[data-mm-price-toggle]').forEach(bindPriceToggle);while(fragment.firstChild)list.appendChild(fragment.firstChild);offset+=next.length;more.hidden=!d.has_more||!next.length}catch(e){toast(actions[4])}finally{more.disabled=false}};
+  overlay.querySelector('#mmSellerShare').onclick=async()=>{const url=new URL('/app',window.location.origin);url.searchParams.set('seller',String(id));try{if(navigator.share){await navigator.share({title:'Madloba Market',text:fullName,url:url.toString()});return}if(tg?.openTelegramLink){tg.openTelegramLink('https://t.me/share/url?url='+encodeURIComponent(url.toString())+'&text='+encodeURIComponent(fullName));return}if(navigator.clipboard?.writeText){await navigator.clipboard.writeText(url.toString());toast(actions[3]);return}window.prompt(actions[1],url.toString())}catch(e){if(e?.name!=='AbortError')window.prompt(actions[1],url.toString())}};
+  if(standalone)toggleListings();
  }catch(e){
   const body=overlay.querySelector('#mmSellerBody');
   if(body)body.innerHTML=`<div class="empty">${esc(w.failed)}</div>`;
@@ -14040,7 +14051,7 @@ if(homeHero){
 
 // Support form: sends the authenticated Telegram user's message to configured admins.
 (()=>{const overlay=$('mmSupportOverlay'),form=$('mmSupportForm'),message=$('mmSupportMessage'),send=$('mmSupportSend');if(!overlay||!form)return;const close=()=>{overlay.classList.remove('show');};$('mmSupportOpen').addEventListener('click',()=>{overlay.classList.add('show');setTimeout(()=>message.focus(),80)});$('mmSupportCancel').addEventListener('click',close);overlay.addEventListener('click',e=>{if(e.target===overlay)close()});document.addEventListener('keydown',e=>{if(e.key==='Escape')close()});form.addEventListener('submit',async e=>{e.preventDefault();const text=String(message.value||'').trim();if(!text){toast(t('support_empty'));message.focus();return}send.disabled=true;send.textContent=t('loading');try{const r=await apiFetch('/api/support',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({topic:$('mmSupportTopic').value,message:text,city:state.city,lang:state.lang})});const data=await r.json().catch(()=>({}));if(r.status===401){toast(t('login_telegram'));return}if(!r.ok||!data.ok)throw new Error(data.error||'support_failed');message.value='';close();toast(t('support_sent'))}catch(err){toast(t('support_failed'))}finally{send.disabled=false;send.textContent=t('support_send')}})})();
-apiFetch('/api/auth',{method:'POST'}).catch(()=>{});applyLang();const launchParams=new URLSearchParams(window.location.search);const renewParam=launchParams.get('renew');const sharedListingParam=launchParams.get('listing');if(renewParam&&/^\d+$/.test(renewParam)){(async()=>{try{const rr=await apiFetch('/api/my-listing/'+encodeURIComponent(renewParam)+'/republish',{method:'POST'});if(!rr.ok){const er=await rr.json().catch(()=>({}));throw new Error(er.error||'republish_failed')}history.replaceState({},'',window.location.pathname);toast(t('renew_10_days'));await loadMine()}catch(e){history.replaceState({},'',window.location.pathname);loadMine();toast(e.message==='renewal_window_closed'?t('republish_fail'):t('republish_fail'))}})()}else if(sharedListingParam&&/^\d+$/.test(sharedListingParam)){openDetail(sharedListingParam)}else{load(true)}
+apiFetch('/api/auth',{method:'POST'}).catch(()=>{});applyLang();const launchParams=new URLSearchParams(window.location.search);const renewParam=launchParams.get('renew');const sharedListingParam=launchParams.get('listing');const sharedSellerParam=launchParams.get('seller');if(renewParam&&/^\d+$/.test(renewParam)){(async()=>{try{const rr=await apiFetch('/api/my-listing/'+encodeURIComponent(renewParam)+'/republish',{method:'POST'});if(!rr.ok){const er=await rr.json().catch(()=>({}));throw new Error(er.error||'republish_failed')}history.replaceState({},'',window.location.pathname);toast(t('renew_10_days'));await loadMine()}catch(e){history.replaceState({},'',window.location.pathname);loadMine();toast(e.message==='renewal_window_closed'?t('republish_fail'):t('republish_fail'))}})()}else if(sharedListingParam&&/^\d+$/.test(sharedListingParam)){openDetail(sharedListingParam)}else if(sharedSellerParam&&/^\d+$/.test(sharedSellerParam)){load(true);openSellerProfile(sharedSellerParam,true)}else{load(true)}
 // About Madloba Market: localized modal opened from the bottom of the home catalog.
 (()=>{
  const modal=$('mmAboutModal'),open=$('mmAboutOpen'),close=$('mmAboutClose'),x=$('mmAboutX');
@@ -22054,12 +22065,16 @@ def mini_app_seller_profile(seller_id):
     active_count = len(count_rows)
     active_count_label = "1000+" if active_count >= 1000 else active_count
 
+    offset = request.args.get("offset", default=0, type=int)
+    if offset is None or offset < 0 or offset > 100000:
+        return jsonify({"error":"invalid_offset"}), 400
     listing_rows = supabase_request(
         "GET", "listings",
         params={
             "select":"id,title,description,price,currency,address,metadata,channel_url,created_at,published_at,category_id,city_id",
             **active_filter,
-            "order":"created_at.desc",
+            "order":"created_at.desc,id.desc",
+            "offset":str(offset),
             "limit":"21",
         },
     ) or []
