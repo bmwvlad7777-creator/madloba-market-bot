@@ -15470,6 +15470,8 @@ def _is_admin_telegram_user(user):
         return False
 
 
+_MM_VIEW_LOCKS = tuple(threading.Lock() for _ in range(64))
+
 def _track_mm_event(event_type, telegram_id, listing_id=None):
     """Best-effort analytics: never block regular Mini App requests on analytics errors."""
     if not supabase_enabled() or not telegram_id or event_type not in {"app_open", "listing_view"}:
@@ -15481,7 +15483,24 @@ def _track_mm_event(event_type, telegram_id, listing_id=None):
         except (TypeError, ValueError):
             return
     try:
-        supabase_request("POST", "mm_analytics_events", payload=payload)
+        if event_type == "listing_view":
+            if listing_id is None:
+                return
+            # Serialize each viewer/listing pair within this worker. Persisted
+            # lookup also protects against repeat opens after a restart.
+            lock = _MM_VIEW_LOCKS[hash((int(telegram_id), int(listing_id))) % len(_MM_VIEW_LOCKS)]
+            with lock:
+                recent = supabase_request("GET", "mm_analytics_events", params={
+                    "select": "id", "event_type": "eq.listing_view",
+                    "telegram_id": f"eq.{int(telegram_id)}", "listing_id": f"eq.{int(listing_id)}",
+                    "created_at": f"gte.{(datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()}",
+                    "limit": "1",
+                })
+                if not isinstance(recent, list) or recent:
+                    return
+                supabase_request("POST", "mm_analytics_events", payload=payload)
+        else:
+            supabase_request("POST", "mm_analytics_events", payload=payload)
     except Exception as error:
         print("MADLOBA ANALYTICS ERROR:", repr(error))
 
@@ -21871,8 +21890,8 @@ def mini_app_listing_detail(listing_id):
     item["telegram_username"] = telegram_username
     item["telegram"] = telegram_username
     item["category_name"] = item.get("category") or "Объявление"
-    if current_user:
-        # Analytics is best-effort and must not delay the detail response.
+    if current_user and current_user_id and seller_id is not None and str(current_user_id) != str(seller_id):
+        # VIEWS-01: exclude own listings; keep analytics off the response path.
         LISTING_READ_EXECUTOR.submit(_track_mm_event, "listing_view", current_user.get("id"), listing_id)
     item["is_favorite"] = bool(favorite_future.result() or []) if favorite_future is not None else False
     _strip_public_listing_fields(item)
