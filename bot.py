@@ -21939,6 +21939,46 @@ def _ss_pages(table, params, size=200):
         if len(rows) < size: return
 
 
+SS_NOTIFICATION_CITIES = {'batumi': {'ru': 'Батуми', 'en': 'Batumi', 'ka': 'ბათუმი', 'uk': 'Батумі'}, 'tbilisi': {'ru': 'Тбилиси', 'en': 'Tbilisi', 'ka': 'თბილისი', 'uk': 'Тбілісі'}, 'kutaisi': {'ru': 'Кутаиси', 'en': 'Kutaisi', 'ka': 'ქუთაისი', 'uk': 'Кутаїсі'}, 'rustavi': {'ru': 'Рустави', 'en': 'Rustavi', 'ka': 'რუსთავი', 'uk': 'Руставі'}, 'gori': {'ru': 'Гори', 'en': 'Gori', 'ka': 'გორი', 'uk': 'Горі'}, 'poti': {'ru': 'Поти', 'en': 'Poti', 'ka': 'ფოთი', 'uk': 'Поті'}, 'zugdidi': {'ru': 'Зугдиди', 'en': 'Zugdidi', 'ka': 'ზუგდიდი', 'uk': 'Зугдіді'}, 'kobuleti': {'ru': 'Кобулети', 'en': 'Kobuleti', 'ka': 'ქობულეთი', 'uk': 'Кобулеті'}, 'telavi': {'ru': 'Телави', 'en': 'Telavi', 'ka': 'თელავი', 'uk': 'Телаві'}, 'borjomi': {'ru': 'Боржоми', 'en': 'Borjomi', 'ka': 'ბორჯომი', 'uk': 'Боржомі'}, 'akhaltsikhe': {'ru': 'Ахалцихе', 'en': 'Akhaltsikhe', 'ka': 'ახალციხე', 'uk': 'Ахалцихе'}, 'ozurgeti': {'ru': 'Озургети', 'en': 'Ozurgeti', 'ka': 'ოზურგეთი', 'uk': 'Озургеті'}, 'senaki': {'ru': 'Сенаки', 'en': 'Senaki', 'ka': 'სენაკი', 'uk': 'Сенакі'}, 'samtredia': {'ru': 'Самтредиа', 'en': 'Samtredia', 'ka': 'სამტრედია', 'uk': 'Самтредіа'}, 'zestafoni': {'ru': 'Зестафони', 'en': 'Zestafoni', 'ka': 'ზესტაფონი', 'uk': 'Зестафоні'}, 'marneuli': {'ru': 'Марнеули', 'en': 'Marneuli', 'ka': 'მარნეული', 'uk': 'Марнеулі'}, 'khashuri': {'ru': 'Хашури', 'en': 'Khashuri', 'ka': 'ხაშური', 'uk': 'Хашурі'}, 'chiatura': {'ru': 'Чиатура', 'en': 'Chiatura', 'ka': 'ჭიათურა', 'uk': 'Чіатура'}, 'tskaltubo': {'ru': 'Цхалтубо', 'en': 'Tskaltubo', 'ka': 'წყალტუბო', 'uk': 'Цхалтубо'}, 'sagarejo': {'ru': 'Сагареджо', 'en': 'Sagarejo', 'ka': 'საგარეჯო', 'uk': 'Сагареджо'}, 'gardabani': {'ru': 'Гардабани', 'en': 'Gardabani', 'ka': 'გარდაბანი', 'uk': 'Гардабані'}, 'bolnisi': {'ru': 'Болниси', 'en': 'Bolnisi', 'ka': 'ბოლნისი', 'uk': 'Болнісі'}, 'kaspi': {'ru': 'Каспи', 'en': 'Kaspi', 'ka': 'კასპი', 'uk': 'Каспі'}, 'khoni': {'ru': 'Хони', 'en': 'Khoni', 'ka': 'ხონი', 'uk': 'Хоні'}, 'lanchkhuti': {'ru': 'Ланчхути', 'en': 'Lanchkhuti', 'ka': 'ლანჩხუთი', 'uk': 'Ланчхуті'}, 'mtskheta': {'ru': 'Мцхета', 'en': 'Mtskheta', 'ka': 'მცხეთა', 'uk': 'Мцхета'}, 'akhalkalaki': {'ru': 'Ахалкалаки', 'en': 'Akhalkalaki', 'ka': 'ახალქალაქი', 'uk': 'Ахалкалакі'}, 'ninotsminda': {'ru': 'Ниноцминда', 'en': 'Ninotsminda', 'ka': 'ნინოწმინდა', 'uk': 'Ніноцмінда'}, 'dedoplistskaro': {'ru': 'Дедоплисцкаро', 'en': 'Dedoplistskaro', 'ka': 'დედოფლისწყარო', 'uk': 'Дедоплісцкаро'}, 'lagodekhi': {'ru': 'Лагодехи', 'en': 'Lagodekhi', 'ka': 'ლაგოდეხი', 'uk': 'Лагодехі'}, 'kvareli': {'ru': 'Кварели', 'en': 'Kvareli', 'ka': 'ყვარელი', 'uk': 'Кварелі'}, 'gurjaani': {'ru': 'Гурджаани', 'en': 'Gurjaani', 'ka': 'გურჯაანი', 'uk': 'Гурджаані'}, 'sighnaghi': {'ru': 'Сигнахи', 'en': 'Sighnaghi', 'ka': 'სიღნაღი', 'uk': 'Сігнахі'}, 'tsnori': {'ru': 'Цнори', 'en': 'Tsnori', 'ka': 'წნორი', 'uk': 'Цнорі'}, 'abasha': {'ru': 'Абаша', 'en': 'Abasha', 'ka': 'აბაშა', 'uk': 'Абаша'}, 'martvili': {'ru': 'Мартвили', 'en': 'Martvili', 'ka': 'მარტვილი', 'uk': 'Мартвілі'}, 'khobi': {'ru': 'Хоби', 'en': 'Khobi', 'ka': 'ხობი', 'uk': 'Хобі'}, 'tsalenjikha': {'ru': 'Цаленджиха', 'en': 'Tsalenjikha', 'ka': 'წალენჯიხა', 'uk': 'Цаленджиха'}, 'chkhorotsku': {'ru': 'Чхороцку', 'en': 'Chkhorotsku', 'ka': 'ჩხოროწყუ', 'uk': 'Чхороцку'}, 'vani': {'ru': 'Вани', 'en': 'Vani', 'ka': 'ვანი', 'uk': 'Вані'}, 'baghdati': {'ru': 'Багдати', 'en': 'Baghdati', 'ka': 'ბაღდათი', 'uk': 'Багдаті'}, 'terjola': {'ru': 'Тержола', 'en': 'Terjola', 'ka': 'თერჯოლა', 'uk': 'Тержола'}, 'sachkhere': {'ru': 'Сачхере', 'en': 'Sachkhere', 'ka': 'საჩხერე', 'uk': 'Сачхере'}, 'ambrolauri': {'ru': 'Амбролаури', 'en': 'Ambrolauri', 'ka': 'ამბროლაური', 'uk': 'Амбролаурі'}, 'oni': {'ru': 'Они', 'en': 'Oni', 'ka': 'ონი', 'uk': 'Оні'}, 'tsageri': {'ru': 'Цагери', 'en': 'Tsageri', 'ka': 'ცაგერი', 'uk': 'Цагері'}, 'mestia': {'ru': 'Местиа', 'en': 'Mestia', 'ka': 'მესტია', 'uk': 'Местія'}, 'khelvachauri': {'ru': 'Хелвачаури', 'en': 'Khelvachauri', 'ka': 'ხელვაჩაური', 'uk': 'Хелвачаурі'}, 'keda': {'ru': 'Кеда', 'en': 'Keda', 'ka': 'ქედა', 'uk': 'Кеда'}, 'shuakhevi': {'ru': 'Шуахеви', 'en': 'Shuakhevi', 'ka': 'შუახევი', 'uk': 'Шуахеві'}, 'khulo': {'ru': 'Хуло', 'en': 'Khulo', 'ka': 'ხულო', 'uk': 'Хуло'}}
+SS_NOTIFICATION_CATEGORIES = {'fashion': {'ru': 'Одежда и аксессуары', 'en': 'Clothing & accessories', 'ka': 'ტანსაცმელი და აქსესუარები', 'uk': 'Одяг та аксесуари'}, 'sports': {'ru': 'Спорт и отдых', 'en': 'Sports & recreation', 'ka': 'სპორტი და დასვენება', 'uk': 'Спорт та відпочинок'}, 'construction': {'ru': 'Строительство и ремонт', 'en': 'Construction & renovation', 'ka': 'მშენებლობა და რემონტი', 'uk': 'Будівництво та ремонт'}, 'other': {'ru': 'Разное', 'en': 'Miscellaneous', 'ka': 'სხვადასხვა', 'uk': 'Різне'}, 'realestate': {'ru': 'Недвижимость', 'en': 'Real estate', 'ka': 'უძრავი ქონება', 'uk': 'Нерухомість'}, 'auto': {'ru': 'Авто', 'en': 'Cars', 'ka': 'ავტო', 'uk': 'Авто'}, 'tech': {'ru': 'Техника', 'en': 'Electronics', 'ka': 'ტექნიკა', 'uk': 'Техніка'}, 'home': {'ru': 'Дом и мебель', 'en': 'Home & furniture', 'ka': 'სახლი და ავეჯი', 'uk': 'Дім і меблі'}, 'kids': {'ru': 'Детское', 'en': 'Kids', 'ka': 'ბავშვები', 'uk': 'Дитячі товари'}, 'work': {'ru': 'Работа', 'en': 'Jobs', 'ka': 'სამუშაო', 'uk': 'Робота'}, 'services': {'ru': 'Услуги', 'en': 'Services', 'ka': 'სერვისები', 'uk': 'Послуги'}, 'pets': {'ru': 'Животные', 'en': 'Pets', 'ka': 'ცხოველები', 'uk': 'Тварини'}, 'give': {'ru': 'Отдам', 'en': 'Free', 'ka': 'გაჩუქება', 'uk': 'Віддам'}, 'search': {'ru': 'Ищу', 'en': 'Wanted', 'ka': 'ვეძებ', 'uk': 'Шукаю'}}
+
+
+def _ss_notification_text(row, lang, title):
+    """Presentation only; do not change matching or delivery state."""
+    meta = row.get("metadata") or {}
+    details = meta.get("details") or {}
+    category = meta.get("category_key") or ""
+    name = str(row.get("title") or "").strip()
+    if category == "auto":
+        model = str(details.get("make_model") or " ".join(str(details.get(k) or "") for k in ("make", "model"))).strip()
+        year = str(details.get("year") or "").strip()
+        if model:
+            name = model + (", " + year if year and year not in model else "")
+    elif category == "tech" and details.get("brand_model"):
+        name = str(details["brand_model"])
+    elif category == "work" and details.get("service"):
+        name = str(details["service"])
+    fallback = {"ru":"Объявление", "en":"Listing", "uk":"Оголошення", "ka":"განცხადება"}
+    categories = SS_NOTIFICATION_CATEGORIES.get(category, {})
+    if not name or name == meta.get("category") or name == CATEGORIES.get(category, {}).get("name"):
+        name = categories.get(lang) or fallback.get(lang, fallback["en"])
+    lines = ["🔔 <b>" + html.escape(title) + "</b>", "", "<b>" + html.escape(name[:500]) + "</b>"]
+    price = row.get("price")
+    currency = str(row.get("currency") or "").upper()
+    number = _price_number(price)
+    if number is not None:
+        amount = f"{number:,.2f}".rstrip("0").rstrip(".").replace(",", " ")
+        lines.append("💰 " + html.escape(amount + " " + {"USD":"$", "GEL":"₾"}.get(currency, currency)))
+    elif str(price or "").strip().casefold() in {"бесплатно", "free", "безкоштовно", "უფასოდ"} or category == "give":
+        lines.append("🎁 " + {"ru":"Бесплатно", "en":"Free", "uk":"Безкоштовно", "ka":"უფასოდ"}.get(lang, "Free"))
+    elif price not in (None, ""):
+        lines.append("💰 " + html.escape(str(price)[:100]))
+    city = SS_NOTIFICATION_CITIES.get(str(meta.get("city_slug") or ""), {}).get(lang) or meta.get("city")
+    if city:
+        lines.append("📍 " + html.escape(str(city)[:150]))
+    return "\n".join(lines)
+
+
 def _ss_notification_pass():
     now = _utc_now_iso()
     cutoff = (datetime.now(timezone.utc)-timedelta(hours=24)).isoformat()
@@ -21994,13 +22034,13 @@ def _ss_notification_pass():
         def finish(status, **extra):
             supabase_request("PATCH", "mm_saved_search_outbox", params=params, payload=dict(status=status,updated_at=_utc_now_iso(),**extra))
         sub = supabase_request("GET","mm_saved_searches",params={"id":f"eq.{task['saved_search_id']}","is_active":"eq.true","select":"filters,telegram_id","limit":"1"})
-        rows = supabase_request("GET","listings",params={"id":f"eq.{task['listing_id']}","status":"eq.published","expires_at":"gt."+_utc_now_iso(),"select":"id,title,price,currency","limit":"1"})
+        rows = supabase_request("GET","listings",params={"id":f"eq.{task['listing_id']}","status":"eq.published","expires_at":"gt."+_utc_now_iso(),"select":"id,title,price,currency,metadata","limit":"1"})
         if sub is None or rows is None: finish("pending",next_attempt_at=(datetime.now(timezone.utc)+timedelta(minutes=5)).isoformat()); continue
         if not sub or not rows or int(sub[0]["telegram_id"]) != int(task["telegram_id"]): finish("obsolete"); continue
         row=rows[0]; lang=sub[0]["filters"].get("_lang","ru")
         title,button={"ru":("Новое объявление по вашему поиску","Открыть объявление"),"en":("New listing matching your search","Open listing"),"uk":("Нове оголошення за вашим пошуком","Відкрити оголошення"),"ka":("ახალი განცხადება თქვენი ძიების მიხედვით","განცხადების გახსნა")}.get(lang,("New listing matching your search","Open listing"))
         url=MINI_APP_URL+("&" if "?" in MINI_APP_URL else "?")+"listing="+str(row["id"])
-        result=api("sendMessage",{"chat_id":task["telegram_id"],"text":title+"\n\n"+str(row.get("title") or "")+"\n"+str(row.get("price") or "")+" "+str(row.get("currency") or ""),"reply_markup":{"inline_keyboard":[[{"text":button,"web_app":{"url":url}}]]}})
+        result=api("sendMessage",{"chat_id":task["telegram_id"],"text":_ss_notification_text(row, lang, title),"parse_mode":"HTML","reply_markup":{"inline_keyboard":[[{"text":button,"web_app":{"url":url}}]]}})
         if result.get("ok"):
             finish("sent",sent_at=_utc_now_iso())
             counts["sent"] += 1
