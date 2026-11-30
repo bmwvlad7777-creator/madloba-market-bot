@@ -13818,7 +13818,7 @@ async function unpublishMine(id){if(!confirm(t('hide_confirm')))return;try{const
 async function renewMine(id){if(!confirm('Продлить объявление на 10 дней?'))return;try{const r=await apiFetch('/api/my-listing/'+encodeURIComponent(id)+'/republish',{method:'POST'});if(!r.ok){const er=await r.json().catch(()=>({}));throw new Error(er.error||'renew_failed')}const data=await r.json();toast(data.renewed?'Объявление продлено на 10 дней':'Объявление снова опубликовано');await loadMine()}catch(e){toast('Не удалось продлить объявление: '+(e.message||'ошибка'))}}
 async function republishMine(id){if(!confirm(t('republish_confirm')))return;try{const r=await apiFetch('/api/my-listing/'+encodeURIComponent(id)+'/republish',{method:'POST'});if(!r.ok){const er=await r.json().catch(()=>({}));throw new Error(er.error||'republish_failed')}toast(t('republish_ok'));await loadMine()}catch(e){toast(e.message==='channel_publish_failed'?t('channel_fail'):t('republish_fail'))}}
 async function deleteMine(id){if(!confirm(t('delete_confirm')))return;try{const r=await apiFetch('/api/my-listing/'+encodeURIComponent(id),{method:'DELETE'});if(!r.ok)throw 0;mineDetailPreviewCache.delete(String(id));const card=Array.from(document.querySelectorAll('#mineList .mine-card')).find(el=>el.dataset.id===String(id));if(card){card.remove();if(!$('mineList').querySelector('.mine-card'))$('mineList').innerHTML=`<div class="empty">${t('my_empty')}<br><br>${t('post_hint')}</div>`;}mineLoadedAt=0;toast(t('delete_ok'))}catch(e){toast(t('delete_fail'))}}
-const mmSearchWords={ru:['Сохранить поиск','Мои подписки','Удалить','Подписок пока нет','Поиск сохранён','Уже сохранён','Максимум 10 подписок','Не удалось выполнить действие','Выберите категорию или введите запрос','Уведомления пока не подключены'],en:['Save search','My saved searches','Delete','No saved searches','Search saved','Already saved','Maximum 10 searches','Action failed','Choose a category or enter a query','Notifications are not enabled yet'],uk:['Зберегти пошук','Мої підписки','Видалити','Підписок поки немає','Пошук збережено','Вже збережено','Максимум 10 підписок','Не вдалося виконати дію','Оберіть категорію або введіть запит','Сповіщення ще не підключено'],ka:['ძიების შენახვა','ჩემი გამოწერები','წაშლა','გამოწერები ჯერ არ არის','ძიება შენახულია','უკვე შენახულია','მაქსიმუმ 10 გამოწერა','მოქმედება ვერ შესრულდა','აირჩიეთ კატეგორია ან შეიყვანეთ მოთხოვნა','შეტყობინებები ჯერ არ არის ჩართული']};
+const mmSearchWords={ru:['Сохранить поиск','Мои подписки','Удалить','Подписок пока нет','Поиск сохранён','Уже сохранён','Максимум 10 подписок','Не удалось выполнить действие','Выберите категорию или введите запрос','Уведомления о новых объявлениях в Telegram'],en:['Save search','My saved searches','Delete','No saved searches','Search saved','Already saved','Maximum 10 searches','Action failed','Choose a category or enter a query','New listing notifications in Telegram'],uk:['Зберегти пошук','Мої підписки','Видалити','Підписок поки немає','Пошук збережено','Вже збережено','Максимум 10 підписок','Не вдалося виконати дію','Оберіть категорію або введіть запит','Сповіщення про нові оголошення в Telegram'],ka:['ძიების შენახვა','ჩემი გამოწერები','წაშლა','გამოწერები ჯერ არ არის','ძიება შენახულია','უკვე შენახულია','მაქსიმუმ 10 გამოწერა','მოქმედება ვერ შესრულდა','აირჩიეთ კატეგორია ან შეიყვანეთ მოთხოვნა','ახალი განცხადებების შეტყობინებები Telegram-ში']};
 function mmSearchWord(i){return (mmSearchWords[state.lang]||mmSearchWords.en)[i]}
 function mmSearchSnapshot(){const f={city:state.city};if(state.selectedCities?.length)f.city_ids=state.selectedCities.join(',');if(state.category&&state.category!=='all')f.category=state.category;if(state.q.trim())f.q=state.q.trim();if(state.category)for(const [k,v] of Object.entries(state.filters))if(String(v||'').trim())f[k]=String(v).trim();return f}
 function mmSearchButton(){const b=$('mmSaveSearch');if(!b)return;const row=$('mmSearchFilterRow'),slot=$('mmSearchGlobalSlot');const target=$('filterBar').classList.contains('show')?row:slot;if(target&&b.parentElement!==target)target.appendChild(b);$('mmSaveSearchLabel').textContent=mmSearchWord(0);const active=!!(String(state.q||'').trim()||(state.category&&Object.values(state.filters).some(v=>String(v||'').trim())));b.hidden=!active;b.style.display=active?'inline-flex':'none';}
@@ -13829,7 +13829,7 @@ function mmSearchEl(tag,text,css){const e=document.createElement(tag);if(text!=n
 function mmSearchDetails(f){const box=mmSearchEl('div',null,'display:grid;gap:8px;background:#f1f6fc;border-radius:12px;padding:12px;overflow-wrap:anywhere');for(const [label,value] of mmSearchRows(f)){const row=mmSearchEl('div',null,'display:flex;justify-content:space-between;gap:12px;align-items:baseline');row.append(mmSearchEl('span',label,'color:#64748b;font-size:13px'),mmSearchEl('strong',value,'text-align:right;min-width:0;font-size:14px'));box.append(row)}return box}
 function mmSearchAction(label,primary=false){const b=mmSearchEl('button',label,'padding:12px;border:1px solid #d7e2ef;border-radius:12px;font-weight:700;font-size:14px;background:'+(primary?'#1475e8':'white')+';color:'+(primary?'white':'#1475e8'));b.type='button';return b}
 function mmSearchConfirm(f){return new Promise(resolve=>{const l=mmSearchLabels[state.lang]||mmSearchLabels.en;const overlay=mmSearchEl('div',null,'position:fixed;inset:0;z-index:2147483000;background:#14243c88;display:flex;align-items:center;justify-content:center;padding:20px;box-sizing:border-box');const panel=mmSearchEl('div',null,'width:100%;max-width:440px;max-height:75vh;overflow:auto;background:white;color:#14243c;border-radius:22px;padding:20px;box-sizing:border-box;display:grid;gap:14px');panel.setAttribute('role','dialog');panel.setAttribute('aria-modal','true');panel.setAttribute('aria-label',mmSearchWord(0));const yes=mmSearchAction(mmSearchWord(0),true),no=mmSearchAction(l[22]);const done=v=>{overlay.remove();resolve(v)};yes.onclick=()=>done(true);no.onclick=()=>done(false);overlay.onclick=e=>{if(e.target===overlay)done(false)};panel.append(mmSearchEl('strong',mmSearchWord(0),'font-size:21px'),mmSearchDetails(f),mmSearchEl('small',mmSearchWord(9),'color:#64748b'),yes,no);overlay.append(panel);document.body.append(overlay)})}
-async function mmSaveSearch(){const b=$('mmSaveSearch');if(b.disabled)return;const filters=mmSearchSnapshot();if(!String(filters.q||'').trim()&&!Object.keys(filters).some(k=>!['city','city_ids','category'].includes(k)))return;b.disabled=true;try{if(!await mmSearchConfirm(filters))return;const r=await apiFetch('/api/saved-searches',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({filters})});const d=await r.json();toast(mmSearchWord(r.ok?(d.existing?5:4):d.error==='saved_search_limit'?6:d.error==='invalid_filters'?8:7));}catch(e){toast(mmSearchWord(7))}finally{b.disabled=false}}
+async function mmSaveSearch(){const b=$('mmSaveSearch');if(b.disabled)return;const filters=mmSearchSnapshot();if(!String(filters.q||'').trim()&&!Object.keys(filters).some(k=>!['city','city_ids','category'].includes(k)))return;b.disabled=true;try{if(!await mmSearchConfirm(filters))return;const r=await apiFetch('/api/saved-searches',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({filters,lang:state.lang})});const d=await r.json();toast(mmSearchWord(r.ok?(d.existing?5:4):d.error==='saved_search_limit'?6:d.error==='invalid_filters'?8:7));}catch(e){toast(mmSearchWord(7))}finally{b.disabled=false}}
 function mmOpenSavedSearch(f){clearTimeout(window.__search);mmEstateHome=null;state.selectedCities=mmSearchCities(f).filter(c=>allCitySlugs.includes(c));if(!state.selectedCities.length)state.selectedCities=allCitySlugs.slice();state.city=state.selectedCities.length===1?state.selectedCities[0]:'all';localStorage.setItem('mm_selected_cities',JSON.stringify(state.selectedCities));localStorage.setItem('mm_city',state.city);$('citySelect').value=state.city;updateCityMultiCount();updateBestCityLabel();state.category=f.category||'';state.q=f.q||'';state.sort='new';state.filters=Object.fromEntries(['deal','sub','min_price','max_price','rooms','min_area','max_area','district','make','model','min_year','max_year','min_mileage','max_mileage','condition','pet_age','pet_breed','pet_gender'].map(k=>[k,f[k]||'']));$('search').value=state.q;$('filterPanel').classList.remove('show');$('filterToggle').classList.remove('open');showHome();window.scrollTo(0,0)}
 async function mmLoadSavedSearches(){const host=$('mmSavedSearchList');if(!host)return;host.textContent=t('loading');try{const r=await apiFetch('/api/saved-searches');if(!r.ok)throw Error();const d=await r.json();if(!host.isConnected)return;host.replaceChildren();$('mmSavedSearchSection').querySelector('summary').textContent=mmSearchWord(1)+' · '+d.items.length+'/10';if(!d.items.length)host.textContent=mmSearchWord(3);for(const item of d.items){const row=mmSearchEl('div',null,'display:grid;gap:10px;padding:12px;border:1px solid #dce5ef;border-radius:15px;margin-bottom:10px;min-width:0');const f=item.filters;const title=mmSearchEl('strong',[f.category?t('category_'+f.category):'',f.make,f.model,f.q].filter(Boolean).join(' · ')||mmSearchWord(0),'overflow-wrap:anywhere');const open=mmSearchAction((mmSearchLabels[state.lang]||mmSearchLabels.en)[21],true);open.onclick=()=>mmOpenSavedSearch(f);const del=mmSearchAction(mmSearchWord(2));del.onclick=async()=>{del.disabled=true;try{const r=await apiFetch('/api/saved-searches/'+encodeURIComponent(item.id),{method:'DELETE'});if(!r.ok)throw Error();mmLoadSavedSearches()}catch(e){toast(mmSearchWord(7));del.disabled=false}};const actions=mmSearchEl('div',null,'display:flex;flex-wrap:wrap;gap:8px');open.style.flex='1 1 130px';actions.append(open,del);row.append(title,mmSearchDetails(f),actions);host.append(row)}}catch(e){host.textContent=mmSearchWord(7)}}
 async function loadProfile(){setActiveNav('profile');showView('profileView');$('mmSavedSearchSection').style.display='none';$('profileContent').innerHTML='<div class="empty">'+t('loading')+'</div>';try{const r=await apiFetch('/api/me');if(r.status===401){$('profileContent').innerHTML=`<div class="empty">${t('profile_telegram')}</div>`;return}if(!r.ok)throw 0;const u=await r.json();const initials=esc(((u.first_name||'')+' '+(u.last_name||'')).trim().split(/\s+/).map(x=>x[0]).join('').slice(0,2).toUpperCase()||'MM');$('profileContent').innerHTML=`<div class="account-head"><div class="account-avatar">${initials}</div><div><div class="account-name">${esc(([u.first_name,u.last_name].filter(Boolean).join(' ')||t('user')))}</div><div class="account-sub">${u.username?'@'+esc(u.username):t('telegram_user')}</div></div></div>${u.is_admin?'<button id="openAdminPanel" type="button" style="display:block;width:100%;margin:0 0 14px;padding:15px;border:0;border-radius:14px;background:#1478f5;color:#fff;font-size:15px;font-weight:800">'+esc(({ru:'Админ-панель',en:'Admin panel',ka:'ადმინისტრირების პანელი',uk:'Адмін-панель'})[state.lang]||'Admin panel')+'</button>':''}<div class="profile-card"><div class="profile-item"><div class="profile-label">${t('telegram_id')}</div><div class="profile-value">${esc(u.id)}</div></div><div class="profile-item"><div class="profile-label">${t('city')}</div><div class="profile-value">${esc(cityNames[state.city][state.lang]||state.city)}</div></div><div class="profile-item"><div class="profile-label">${t('status')}</div><div class="profile-value">${t('status_user')}</div></div></div>`;$('openAdminPanel')?.addEventListener('click',()=>{window.location.href='/admin'});const section=$('mmSavedSearchSection');section.querySelector('summary').textContent=mmSearchWord(1);section.querySelector('p').textContent=mmSearchWord(9);section.style.display='block';section.ontoggle=()=>{if(section.open)mmLoadSavedSearches()};if(section.open)mmLoadSavedSearches()}catch(e){$('profileContent').innerHTML=`<div class="empty">${t('profile_fail')}</div>`}}
@@ -19865,14 +19865,14 @@ def mini_app_saved_searches():
         filters = _mm_saved_search_normalize(body.get("filters") if isinstance(body, dict) else None)
     except ValueError:
         return jsonify({"error": "invalid_filters"}), 400
-    if any(row.get("filters") == filters for row in rows):
+    if any({k:v for k,v in (row.get("filters") or {}).items() if k != "_lang"} == filters for row in rows):
         return jsonify({"ok": True, "existing": True})
     if len(rows) >= 10:
         return jsonify({"error": "saved_search_limit"}), 409
-    created = supabase_request("POST", "mm_saved_searches", payload={"telegram_id": uid, "filters": filters})
+    created = supabase_request("POST", "mm_saved_searches", payload={"telegram_id": uid, "filters": dict(filters, _lang=body.get("lang") if body.get("lang") in ("ru","en","uk","ka") else "ru")})
     if created is None:
         rows = supabase_request("GET", "mm_saved_searches", params=params)
-        if rows is not None and any(row.get("filters") == filters for row in rows):
+        if rows is not None and any({k:v for k,v in (row.get("filters") or {}).items() if k != "_lang"} == filters for row in rows):
             return jsonify({"ok": True, "existing": True})
         if rows is not None and len(rows) >= 10:
             return jsonify({"error": "saved_search_limit"}), 409
@@ -21887,6 +21887,100 @@ def _purge_expired_listings(purge_cutoff_iso):
     return deleted_count
 
 
+# SEARCH-01.3: isolated saved-search delivery, run by existing Render Cron.
+def _ss_matches(row, filters, city_slug, category_key):
+    if not isinstance(filters, dict) or set(filters) - (_MM_SEARCH_KEYS | {"_lang"}):
+        return False
+    f = {k: str(v).strip().casefold() for k, v in filters.items() if v}
+    m = row.get("metadata") or {}
+    d = m.get("details") or {}
+    if f.get("category") and f["category"] != category_key: return False
+    if f.get("city_ids") and city_slug not in f["city_ids"].split(","): return False
+    if f.get("city") not in (None, "all", city_slug): return False
+    for key, field in (("deal", "type_key"), ("sub", "subcategory_key")):
+        if f.get(key) and f[key] != str(m.get(field) or "").casefold(): return False
+    def num(v):
+        try:
+            n = float(str(v).replace(",", ".").replace("km", "").replace("км", "").replace("м²", "").replace("m²", "").strip())
+            return n if math.isfinite(n) else None
+        except (ValueError, TypeError): return None
+    for key, value in (("price", row.get("price_usd")), ("area", d.get("area")), ("year", d.get("year")), ("mileage", d.get("mileage"))):
+        for prefix in ("min_", "max_"):
+            if prefix+key in f:
+                a,b = num(value),num(f[prefix+key])
+                if a is None or b is None or (a < b if prefix == "min_" else a > b): return False
+    if f.get("rooms"):
+        a,b = num(d.get("rooms")),num(f["rooms"])
+        if a is None or b is None or (a < 4 if b == 4 else a != b): return False
+    if f.get("district") and f["district"] != str(m.get("district_key") or "").casefold() and f["district"] not in str(row.get("address") or "").casefold(): return False
+    details = json.dumps(d, ensure_ascii=False).casefold()
+    brand = " ".join(str(d.get(k) or "") for k in ("make", "model", "make_model", "brand", "brand_model")).casefold()
+    for key in ("make", "model"):
+        if f.get(key) and f[key] not in (brand if category_key in ("auto", "tech") else details): return False
+    for key in ("condition", "pet_breed", "pet_gender"):
+        if f.get(key) and f[key] not in details: return False
+    if f.get("pet_age"):
+        # Conservative: do not send uncertain age-range matches.
+        if f["pet_age"].startswith("range:"): return False
+        if f["pet_age"] not in details: return False
+    hay = " ".join(str(row.get(k) or "") for k in ("title", "description", "address", "phone")).casefold() + " " + json.dumps(m, ensure_ascii=False).casefold()
+    return all(term in hay for term in f.get("q", "").split())
+
+
+def _ss_pages(table, params, size=200):
+    last = 0
+    while True:
+        query = dict(params, order="id.asc", limit=str(size), id=f"gt.{last}")
+        rows = supabase_request("GET", table, params=query)
+        if not isinstance(rows, list): raise RuntimeError("saved search read failed: " + table)
+        if not rows: return
+        yield from rows
+        last = int(rows[-1]["id"])
+        if len(rows) < size: return
+
+
+def _ss_notification_pass():
+    now = _utc_now_iso()
+    cutoff = (datetime.now(timezone.utc)-timedelta(hours=24)).isoformat()
+    cities = _all_city_ids_by_slug()
+    categories = {v:k for k in CATEGORIES for v in [_supabase_category_id(k)] if v}
+    subscriptions = list(_ss_pages("mm_saved_searches", {"select":"id,telegram_id,filters,created_at", "is_active":"eq.true"}))
+    if not subscriptions: return
+    for row in _ss_pages("listings", {"select":"id,user_id,city_id,category_id,title,description,address,phone,price,price_usd,currency,metadata,published_at", "status":"eq.published", "published_at":"gte."+cutoff, "expires_at":"gt."+now}):
+        owners = supabase_request("GET", "users", params={"id":f"eq.{row['user_id']}","select":"telegram_id","limit":"1"}) if row.get("user_id") else None
+        if not owners: continue
+        owner = int(owners[0]["telegram_id"])
+        existing = list(_ss_pages("mm_saved_search_outbox", {"listing_id":f"eq.{row['id']}","select":"id,telegram_id"}))
+        seen = {int(x["telegram_id"]) for x in existing}
+        for sub in subscriptions:
+            uid = int(sub["telegram_id"])
+            if uid == owner or uid in seen: continue
+            if datetime.fromisoformat(sub["created_at"].replace("Z","+00:00")) >= datetime.fromisoformat(row["published_at"].replace("Z","+00:00")): continue
+            if not _ss_matches(row, sub["filters"], cities.get(row["city_id"], ""), categories.get(row["category_id"], "")): continue
+            inserted = supabase_request("POST", "mm_saved_search_outbox", payload={"saved_search_id":sub["id"],"listing_id":row["id"],"telegram_id":uid})
+            if inserted: seen.add(uid)
+    tasks = supabase_request("GET", "mm_saved_search_outbox", params={"status":"eq.pending","next_attempt_at":"lte."+now,"order":"id.asc","limit":"100"})
+    for task in tasks or []:
+        token = str(uuid.uuid4()); tid = task["id"]
+        claimed = supabase_request("PATCH", "mm_saved_search_outbox", params={"id":f"eq.{tid}","status":"eq.pending"}, payload={"status":"sending","claim_token":token,"claimed_at":now,"attempts":int(task.get("attempts") or 0)+1})
+        if not claimed: continue
+        params={"id":f"eq.{tid}","claim_token":f"eq.{token}"}
+        def finish(status, **extra):
+            supabase_request("PATCH", "mm_saved_search_outbox", params=params, payload=dict(status=status,updated_at=_utc_now_iso(),**extra))
+        sub = supabase_request("GET","mm_saved_searches",params={"id":f"eq.{task['saved_search_id']}","is_active":"eq.true","select":"filters,telegram_id","limit":"1"})
+        rows = supabase_request("GET","listings",params={"id":f"eq.{task['listing_id']}","status":"eq.published","expires_at":"gt."+_utc_now_iso(),"select":"id,title,price,currency","limit":"1"})
+        if sub is None or rows is None: finish("pending",next_attempt_at=(datetime.now(timezone.utc)+timedelta(minutes=5)).isoformat()); continue
+        if not sub or not rows or int(sub[0]["telegram_id"]) != int(task["telegram_id"]): finish("obsolete"); continue
+        row=rows[0]; lang=sub[0]["filters"].get("_lang","ru")
+        title,button={"ru":("Новое объявление по вашему поиску","Открыть объявление"),"en":("New listing matching your search","Open listing"),"uk":("Нове оголошення за вашим пошуком","Відкрити оголошення"),"ka":("ახალი განცხადება თქვენი ძიების მიხედვით","განცხადების გახსნა")}.get(lang,("New listing matching your search","Open listing"))
+        url=MINI_APP_URL+("&" if "?" in MINI_APP_URL else "?")+"listing="+str(row["id"])
+        result=api("sendMessage",{"chat_id":task["telegram_id"],"text":title+"\n\n"+str(row.get("title") or "")+"\n"+str(row.get("price") or "")+" "+str(row.get("currency") or ""),"reply_markup":{"inline_keyboard":[[{"text":button,"web_app":{"url":url}}]]}})
+        if result.get("ok"): finish("sent",sent_at=_utc_now_iso())
+        elif result.get("error_code")==429 and int(task.get("attempts") or 0)<4: finish("pending",next_attempt_at=(datetime.now(timezone.utc)+timedelta(seconds=max(60,int((result.get("parameters") or {}).get("retry_after",60))))).isoformat())
+        else: finish("failed",last_error=str(result.get("description") or result.get("error") or "delivery failed")[:500])
+        time.sleep(0.12)
+
+
 def run_listing_lifecycle_once():
     """One idempotent maintenance pass; safe to retry after process restarts."""
     if not supabase_enabled():
@@ -21928,6 +22022,10 @@ def run_listing_lifecycle_once():
     except Exception as error:
         print("LISTING LIFECYCLE ERROR:", repr(error), flush=True)
         raise  # Let Render mark a failed Cron pass as failed instead of successful.
+    try:
+        _ss_notification_pass()
+    except Exception as error:
+        print("SAVED SEARCH OUTBOX ERROR:", repr(error), flush=True)
     return result
 
 
