@@ -12991,6 +12991,11 @@ html body #mmSimilarSection .mm-premium-empty svg{width:29px!important;height:29
 #mmScrollTop[hidden],body.mm-detail-open #mmScrollTop,body.mm-post-modal-open #mmScrollTop,body.mm-seller-view-open #mmScrollTop,body.mm-about-open #mmScrollTop,body:has(.mm-support-overlay.show) #mmScrollTop{display:none!important}
 @media(min-width:620px){#mmScrollTop{right:max(20px,calc((100vw - 760px)/2 + 20px))}}
 @media(max-width:390px){#mmAboutOpen{flex-basis:24px;width:24px;height:24px;padding:2px}.top .brand .mm-brand-market-row{gap:1px}}
+/* My listings segmented navigation — main Mini App stylesheet */
+#mineView #mmMineTabs{display:grid!important;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr) minmax(0,.85fr);gap:4px;padding:4px;box-sizing:border-box;width:100%;background:#e4ebf4;border:1px solid #dce5f0;border-radius:14px;margin:0 0 14px}
+#mineView #mmMineTabs button{appearance:none;-webkit-appearance:none;min-width:0;min-height:44px;padding:8px 3px;border:0!important;border-radius:10px;background:transparent!important;color:#475569!important;font-family:inherit;font-size:clamp(11px,3.3vw,14px);font-weight:700;line-height:1.2;white-space:normal;overflow-wrap:anywhere;text-align:center;box-shadow:none;cursor:pointer}
+#mineView #mmMineTabs button[aria-pressed="true"]{background:#1672ed!important;color:#fff!important;box-shadow:0 2px 5px rgba(22,114,237,.18)}
+#mineView #mmMineTabs button:focus-visible{outline:2px solid #1672ed;outline-offset:2px}
 </style>
 </head>
 <body>
@@ -18208,7 +18213,6 @@ def listing_picker_mini_app():
 
 /* MADLOBA MARKET — My listings cards v3: premium marketplace hierarchy; CSS only. */
 #mineList.mine-list{gap:16px!important}
-#mmMineTabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;padding:4px;background:#e8eef6;border-radius:14px;margin:0 0 14px}#mmMineTabs button{min-width:0;min-height:44px;padding:8px 3px;border:0;border-radius:10px;background:transparent;color:#475569;font-size:clamp(11px,3.2vw,14px);font-weight:700;line-height:1.2;overflow-wrap:anywhere;white-space:normal}#mmMineTabs button[aria-pressed="true"]{background:#1672ed;color:white}
 #mineList .mine-card{
   position:relative!important;isolation:isolate!important;overflow:hidden!important;
   padding:15px!important;border:1px solid #e1e8f2!important;border-radius:23px!important;
