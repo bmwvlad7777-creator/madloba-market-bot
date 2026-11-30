@@ -8857,7 +8857,7 @@ body::before{content:"";background-color:#29435e;position:absolute;z-index:0;poi
 .mm-post-error{color:#bd334b!important;font-size:13px!important;font-weight:750!important;margin-top:10px!important}
 .mm-post-preview{display:none!important;white-space:pre-line!important;padding:15px!important;border:1px solid #dbe7f5!important;border-radius:17px!important;background:#f4f8fe!important;color:#243750!important;font-size:14px!important;line-height:1.55!important;margin-top:14px!important}
 .mm-post-preview.show{display:block!important}
-.mm-post-actions{position:sticky!important;bottom:-1px!important;display:grid!important;grid-template-columns:minmax(0,.8fr) minmax(0,1.4fr)!important;gap:10px!important;padding:14px 0 2px!important;margin-top:16px!important;background:linear-gradient(180deg,rgba(255,255,255,0),#fff 18%)!important}
+.mm-post-actions{position:static!important;bottom:auto!important;display:grid!important;grid-template-columns:minmax(0,.8fr) minmax(0,1.4fr)!important;gap:10px!important;padding:14px 0 2px!important;margin-top:16px!important;background:linear-gradient(180deg,rgba(255,255,255,0),#fff 18%)!important}
 .mm-post-actions button{min-height:50px!important;border-radius:15px!important;font-family:inherit!important;font-size:14px!important;font-weight:850!important;letter-spacing:.1px!important}
 .mm-post-secondary{border:1px solid #dce5f0!important;background:#f4f7fb!important;color:#53647b!important}
 .mm-post-primary{border:1px solid #176fe5!important;background:linear-gradient(135deg,#2588ff 0%,#1268df 100%)!important;color:#fff!important;box-shadow:0 8px 18px rgba(25,115,225,.22)!important}
@@ -12844,7 +12844,7 @@ body.mm-detail-open #detailView .detail-top{margin-top:0!important;}
 #listingPostView .mm-post-note{font-size:12px!important;line-height:1.45!important;color:#7489a5!important;margin-top:9px!important}
 #listingPostView .mm-post-photo{border:1px solid #d4e4f7!important;box-shadow:0 4px 12px rgba(30,83,145,.10)!important}
 #listingPostView .mm-post-preview{border:1.5px solid #b9d6fa!important;border-radius:17px!important;background:#edf5ff!important;color:#1b426f!important}
-#listingPostView .mm-post-actions{position:sticky!important;bottom:-1px!important;display:grid!important;grid-template-columns:minmax(0,.8fr) minmax(0,1.4fr)!important;gap:10px!important;padding:16px 0 3px!important;margin-top:18px!important;background:linear-gradient(180deg,rgba(248,251,255,0),#f8fbff 24%)!important}
+#listingPostView .mm-post-actions{position:static!important;bottom:auto!important;display:grid!important;grid-template-columns:minmax(0,.8fr) minmax(0,1.4fr)!important;gap:10px!important;padding:16px 0 3px!important;margin-top:18px!important;background:linear-gradient(180deg,rgba(248,251,255,0),#f8fbff 24%)!important}
 #listingPostView .mm-post-actions button{min-height:52px!important;border-radius:16px!important;font-family:inherit!important;font-size:14px!important;font-weight:850!important;letter-spacing:.1px!important}
 #listingPostView .mm-post-secondary{border:1.5px solid #c9ddf7!important;background:#edf5ff!important;color:#2869b2!important}
 #listingPostView .mm-post-primary{border:1.5px solid #176fe5!important;background:linear-gradient(135deg,#3694ff 0%,#1268df 100%)!important;color:#fff!important;box-shadow:0 9px 20px rgba(25,115,225,.25)!important}
@@ -12852,7 +12852,7 @@ body.mm-detail-open #detailView .detail-top{margin-top:0!important;}
 @media(max-width:520px){#listingPostView .mm-post-card{width:100%!important;max-height:calc(100dvh - 12px - env(safe-area-inset-top) - env(safe-area-inset-bottom))!important;border-radius:28px 28px 22px 22px!important;padding:20px 16px calc(18px + env(safe-area-inset-bottom))!important}#listingPostView .mm-post-title{font-size:25px!important}#listingPostView .mm-post-grid{grid-template-columns:1fr!important;gap:13px!important}#listingPostView .mm-post-field.full{grid-column:auto!important}#listingPostView .mm-post-field select,#listingPostView .mm-post-field input:not([type=file]),#listingPostView .mm-post-field textarea{min-height:52px!important;font-size:16px!important}#listingPostView .mm-post-section{margin-top:21px!important}}
 @media(max-width:390px){#listingPostView .mm-post-card{padding-left:14px!important;padding-right:14px!important}#listingPostView .mm-post-actions button{min-height:50px!important;font-size:13px!important}}
 /* V8: keep focused fields visible above the iOS/Android virtual keyboard. */
-body.mm-post-keyboard-open .mm-post-actions{display:none!important}
+/* Form actions remain in normal document flow while the keyboard is open. */
 body.mm-post-keyboard-open #listingPostView .mm-post-card{max-height:var(--mm-post-visual-height,70dvh)!important;scroll-padding-bottom:24px!important}
 #listingPostView .mm-post-field input:read-only{background:#eaf2fc!important;color:#527092!important;border-style:dashed!important}
 #listingPostView .mm-post-engine-value{min-height:24px;margin:1px 2px 5px;color:#1769c2;font-size:18px;font-weight:850;font-variant-numeric:tabular-nums}
