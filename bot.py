@@ -22050,6 +22050,93 @@ def _ss_notification_pass():
     print("SAVED SEARCH PASS END:", counts, flush=True)
 
 
+def _pd_read(table, **params):
+    rows = supabase_request("GET", table, params=params)
+    if not isinstance(rows, list):
+        raise RuntimeError("price drop read failed: " + table)
+    return rows
+
+
+def _pd_text(row, event, lang):
+    from decimal import Decimal
+    title, saving, button = {
+        "ru": ("Цена объявления снижена!", "Экономия", "Открыть объявление"),
+        "en": ("Listing price reduced!", "You save", "Open listing"),
+        "uk": ("Ціну оголошення знижено!", "Економія", "Відкрити оголошення"),
+        "ka": ("განცხადების ფასი შემცირდა!", "დანაზოგი", "განცხადების გახსნა"),
+    }.get(lang, ("Listing price reduced!", "You save", "Open listing"))
+    old, new = (Decimal(str(event[k])) for k in ("old_price", "new_price"))
+    symbol = {"USD":"$", "GEL":"₾"}.get(event["currency"], event["currency"])
+    def amount(n):
+        return html.escape(f"{n:,.2f}".rstrip("0").rstrip(".").replace(",", " ") + " " + symbol)
+    lines = _ss_notification_text(row, lang, title).splitlines()
+    lines[0] = "📉 <b>" + html.escape(title) + "</b>"
+    lines = [line for line in lines if not line.startswith("💰")]
+    lines[3:3] = ["<s>" + amount(old) + "</s> → <b>" + amount(new) + "</b>", html.escape(saving) + ": " + amount(old-new) + f" ({(old-new)*100/old:.1f}%)"]
+    return "\n".join(lines), button
+
+
+def _pd_notification_pass():
+    from decimal import Decimal
+    counts = dict(events=0, queued=0, sent=0, cancelled=0, failed=0, retry=0)
+    now = _utc_now_iso()
+    def listing(event):
+        rows = _pd_read("listings", id=f"eq.{event['listing_id']}", status="eq.published", expires_at="gt."+_utc_now_iso(), select="id,user_id,title,price,currency,metadata", limit="1")
+        if not rows: return None
+        row = rows[0]
+        if row.get("currency") != event["currency"] or row.get("price") is None or Decimal(str(row["price"])) != Decimal(str(event["new_price"])): return None
+        return row
+    for event in _pd_read("mm_price_drop_events", processed_at="is.null", order="id.asc", limit="30"):
+        counts["events"] += 1
+        row = listing(event)
+        if row:
+            for fav in _ss_pages("favorites", {"listing_id":f"eq.{row['id']}", "created_at":"lte."+event["created_at"], "select":"id,user_id"}):
+                if fav["user_id"] == row["user_id"]: continue
+                users = _pd_read("users", id=f"eq.{fav['user_id']}", select="telegram_id", limit="1")
+                if not users or not users[0].get("telegram_id"): continue
+                tg = users[0]["telegram_id"]
+                key = {"event_id":f"eq.{event['id']}", "telegram_id":f"eq.{tg}"}
+                if _pd_read("mm_price_drop_outbox", **key, select="id", limit="1"): continue
+                inserted = supabase_request("POST", "mm_price_drop_outbox", payload={"event_id":event["id"], "telegram_id":tg})
+                if inserted: counts["queued"] += 1
+                elif not _pd_read("mm_price_drop_outbox", **key, select="id", limit="1"): raise RuntimeError("price drop enqueue failed")
+        if supabase_request("PATCH", "mm_price_drop_events", params={"id":f"eq.{event['id']}", "processed_at":"is.null"}, payload={"processed_at":_utc_now_iso()}) is None: raise RuntimeError("price drop event update failed")
+    for task in _pd_read("mm_price_drop_outbox", status="eq.pending", next_attempt_at="lte."+now, order="id.asc", limit="100"):
+        token = str(uuid.uuid4()); tid = task["id"]; attempts = int(task.get("attempts") or 0)+1
+        claimed = supabase_request("PATCH", "mm_price_drop_outbox", params={"id":f"eq.{tid}", "status":"eq.pending"}, payload={"status":"processing", "claim_token":token, "claimed_at":_utc_now_iso(), "attempts":attempts})
+        if not claimed: continue
+        def finish(status, **extra):
+            result = supabase_request("PATCH", "mm_price_drop_outbox", params={"id":f"eq.{tid}", "claim_token":f"eq.{token}"}, payload=dict(status=status, updated_at=_utc_now_iso(), **extra))
+            if not result: raise RuntimeError("price drop finish failed")
+        def retry(delay, error):
+            finish("pending" if attempts < 5 else "failed", next_attempt_at=(datetime.now(timezone.utc)+timedelta(seconds=delay)).isoformat(), last_error=str(error)[:500])
+            counts["retry" if attempts < 5 else "failed"] += 1
+        try:
+            events = _pd_read("mm_price_drop_events", id=f"eq.{task['event_id']}", limit="1")
+            event = events[0] if events else None
+            row = listing(event) if event else None
+            users = _pd_read("users", telegram_id=f"eq.{task['telegram_id']}", select="id", limit="1")
+            fav = _pd_read("favorites", user_id=f"eq.{users[0]['id']}", listing_id=f"eq.{row['id']}", created_at="lte."+event["created_at"], select="id", limit="1") if row and users and users[0]["id"] != row["user_id"] else []
+            if not fav:
+                finish("cancelled"); counts["cancelled"] += 1; continue
+            subs = _pd_read("mm_saved_searches", telegram_id=f"eq.{task['telegram_id']}", select="filters", order="id.desc", limit="1")
+            lang = (subs[0].get("filters") or {}).get("_lang", "ru") if subs else "ru"
+            text, button = _pd_text(row, event, lang)
+        except Exception as error:
+            retry(300, error); continue
+        url = MINI_APP_URL + ("&" if "?" in MINI_APP_URL else "?") + "listing=" + str(row["id"])
+        result = api("sendMessage", {"chat_id":task["telegram_id"], "text":text, "parse_mode":"HTML", "reply_markup":{"inline_keyboard":[[{"text":button,"web_app":{"url":url}}]]}})
+        if result.get("ok"):
+            finish("sent", sent_at=_utc_now_iso()); counts["sent"] += 1
+        elif result.get("error_code") == 429:
+            retry(max(60, int((result.get("parameters") or {}).get("retry_after",60))), result.get("description"))
+        else:
+            # Ambiguous transport failures are not retried automatically: Telegram may have delivered.
+            finish("failed", last_error=str(result.get("description") or result.get("error") or "delivery failed")[:500]); counts["failed"] += 1
+        time.sleep(0.12)
+    print("PRICE DROP PASS:", counts, flush=True)
+
+
 def run_listing_lifecycle_once():
     """One idempotent maintenance pass; safe to retry after process restarts."""
     if not supabase_enabled():
@@ -22095,6 +22182,10 @@ def run_listing_lifecycle_once():
         _ss_notification_pass()
     except Exception as error:
         print("SAVED SEARCH OUTBOX ERROR:", repr(error), flush=True)
+    try:
+        _pd_notification_pass()
+    except Exception as error:
+        print("PRICE DROP OUTBOX ERROR:", repr(error), flush=True)
     return result
 
 
