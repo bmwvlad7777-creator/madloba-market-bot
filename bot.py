@@ -21942,25 +21942,51 @@ def _ss_pages(table, params, size=200):
 def _ss_notification_pass():
     now = _utc_now_iso()
     cutoff = (datetime.now(timezone.utc)-timedelta(hours=24)).isoformat()
+    print("SAVED SEARCH PASS START: v2", flush=True)
+    counts = dict(subscriptions=0, listings=0, matches=0, queued=0, sent=0, skipped_owner=0, skipped_time=0, skipped_filter=0, skipped_existing=0, missing_owner=0, enqueue_failed=0)
     cities = _all_city_ids_by_slug()
     categories = {v:k for k in CATEGORIES for v in [_supabase_category_id(k)] if v}
     subscriptions = list(_ss_pages("mm_saved_searches", {"select":"id,telegram_id,filters,created_at", "is_active":"eq.true"}))
-    if not subscriptions: return
+    counts["subscriptions"] = len(subscriptions)
     for row in _ss_pages("listings", {"select":"id,user_id,city_id,category_id,title,description,address,phone,price,price_usd,currency,metadata,published_at", "status":"eq.published", "published_at":"gte."+cutoff, "expires_at":"gt."+now}):
+        counts["listings"] += 1
         owners = supabase_request("GET", "users", params={"id":f"eq.{row['user_id']}","select":"telegram_id","limit":"1"}) if row.get("user_id") else None
-        if not owners: continue
+        if not owners:
+            counts["missing_owner"] += 1
+            continue
         owner = int(owners[0]["telegram_id"])
         existing = list(_ss_pages("mm_saved_search_outbox", {"listing_id":f"eq.{row['id']}","select":"id,telegram_id"}))
         seen = {int(x["telegram_id"]) for x in existing}
         for sub in subscriptions:
             uid = int(sub["telegram_id"])
-            if uid == owner or uid in seen: continue
-            if datetime.fromisoformat(sub["created_at"].replace("Z","+00:00")) >= datetime.fromisoformat(row["published_at"].replace("Z","+00:00")): continue
-            if not _ss_matches(row, sub["filters"], cities.get(row["city_id"], ""), categories.get(row["category_id"], "")): continue
+            if uid == owner:
+                counts["skipped_owner"] += 1
+                continue
+            if uid in seen:
+                counts["skipped_existing"] += 1
+                continue
+            if datetime.fromisoformat(sub["created_at"].replace("Z","+00:00")) >= datetime.fromisoformat(row["published_at"].replace("Z","+00:00")):
+                counts["skipped_time"] += 1
+                continue
+            metadata = row.get("metadata") or {}
+            city = str(metadata.get("city_slug") or cities.get(row["city_id"], "")).strip().casefold()
+            category = str(metadata.get("category_key") or categories.get(row["category_id"], "")).strip().casefold()
+            if not _ss_matches(row, sub["filters"], city, category):
+                counts["skipped_filter"] += 1
+                print("SAVED SEARCH NO MATCH:", {"listing_id": row["id"], "search_id": sub["id"], "city": city, "category": category}, flush=True)
+                continue
+            counts["matches"] += 1
             inserted = supabase_request("POST", "mm_saved_search_outbox", payload={"saved_search_id":sub["id"],"listing_id":row["id"],"telegram_id":uid})
-            if inserted: seen.add(uid)
+            if inserted:
+                seen.add(uid)
+                counts["queued"] += 1
+            else:
+                counts["enqueue_failed"] += 1
+    print("SAVED SEARCH MATCH PASS:", counts, flush=True)
     tasks = supabase_request("GET", "mm_saved_search_outbox", params={"status":"eq.pending","next_attempt_at":"lte."+now,"order":"id.asc","limit":"100"})
-    for task in tasks or []:
+    if not isinstance(tasks, list):
+        raise RuntimeError("saved search outbox read failed")
+    for task in tasks:
         token = str(uuid.uuid4()); tid = task["id"]
         claimed = supabase_request("PATCH", "mm_saved_search_outbox", params={"id":f"eq.{tid}","status":"eq.pending"}, payload={"status":"sending","claim_token":token,"claimed_at":now,"attempts":int(task.get("attempts") or 0)+1})
         if not claimed: continue
@@ -21975,10 +22001,13 @@ def _ss_notification_pass():
         title,button={"ru":("Новое объявление по вашему поиску","Открыть объявление"),"en":("New listing matching your search","Open listing"),"uk":("Нове оголошення за вашим пошуком","Відкрити оголошення"),"ka":("ახალი განცხადება თქვენი ძიების მიხედვით","განცხადების გახსნა")}.get(lang,("New listing matching your search","Open listing"))
         url=MINI_APP_URL+("&" if "?" in MINI_APP_URL else "?")+"listing="+str(row["id"])
         result=api("sendMessage",{"chat_id":task["telegram_id"],"text":title+"\n\n"+str(row.get("title") or "")+"\n"+str(row.get("price") or "")+" "+str(row.get("currency") or ""),"reply_markup":{"inline_keyboard":[[{"text":button,"web_app":{"url":url}}]]}})
-        if result.get("ok"): finish("sent",sent_at=_utc_now_iso())
+        if result.get("ok"):
+            finish("sent",sent_at=_utc_now_iso())
+            counts["sent"] += 1
         elif result.get("error_code")==429 and int(task.get("attempts") or 0)<4: finish("pending",next_attempt_at=(datetime.now(timezone.utc)+timedelta(seconds=max(60,int((result.get("parameters") or {}).get("retry_after",60))))).isoformat())
         else: finish("failed",last_error=str(result.get("description") or result.get("error") or "delivery failed")[:500])
         time.sleep(0.12)
+    print("SAVED SEARCH PASS END:", counts, flush=True)
 
 
 def run_listing_lifecycle_once():
