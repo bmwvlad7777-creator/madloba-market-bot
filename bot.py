@@ -13109,8 +13109,9 @@ function isRental(x){return x?.category_key==='realestate'&&x?.type_key==='rent'
 function rentPeriod(x){return isRental(x)&&['day','month'].includes(x.details?.rent_period)?x.details.rent_period:''}
 function rentSuffix(period){return ['day','month'].includes(period)?' / '+rentLabel(period):''}
 function rentSelect(id,value='',required=false){return `<div class="mm-post-field"><label for="${id}">${rentLabel('label')}</label><select id="${id}" ${required?'required':''}><option value="">${mmPostText('empty')}</option>${['day','month'].map(k=>`<option value="${k}" ${value===k?'selected':''}>${rentLabel(k)}</option>`).join('')}</select></div>`}
-function bindPriceToggle(el){if(!el||el.dataset.mmPriceBound==='1')return;el.dataset.mmPriceBound='1';el.setAttribute('role','button');el.setAttribute('tabindex','0');el.setAttribute('aria-label','Переключить валюту отображения цены');el.style.cursor='pointer';const toggle=e=>{if(e){e.preventDefault();e.stopPropagation()}state.currencyDisplay=state.currencyDisplay==='USD'?'GEL':'USD';localStorage.setItem('mm_currency_display',state.currencyDisplay);mmRecentRefresh();document.querySelectorAll('[data-mm-price-toggle]').forEach(node=>{node.innerHTML=money(node.dataset.price,node.dataset.currency,node.dataset.priceUsd)+rentSuffix(node.dataset.rentPeriod)});};el.addEventListener('click',toggle);el.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){toggle(e)}})}
-function priceMarkup(x,cls){return `<div class=\"${cls}\" data-mm-price-toggle data-rent-period="${rentPeriod(x)}" data-price=\"${esc(x.price)}\" data-currency=\"${esc(x.currency||'')}\" data-price-usd=\"${esc(x.price_usd??'')}\">${money(x.price,x.currency,x.price_usd)}${rentSuffix(rentPeriod(x))}</div>`}
+function bindPriceToggle(el){if(!el||el.dataset.mmPriceBound==='1')return;el.dataset.mmPriceBound='1';el.setAttribute('role','button');el.setAttribute('tabindex','0');el.setAttribute('aria-label','Переключить валюту отображения цены');el.style.cursor='pointer';const toggle=e=>{if(e){e.preventDefault();e.stopPropagation()}state.currencyDisplay=state.currencyDisplay==='USD'?'GEL':'USD';localStorage.setItem('mm_currency_display',state.currencyDisplay);mmRecentRefresh();document.querySelectorAll('[data-mm-price-toggle]').forEach(node=>{node.innerHTML=mmPriceDisplay(node.dataset.price,node.dataset.currency,node.dataset.priceUsd,node.dataset.rentPeriod,node.dataset.oldPrice,node.dataset.dropPercent,node.dataset.dropCreated,node.dataset.dropDetail==='1')});};el.addEventListener('click',toggle);el.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){toggle(e)}})}
+function mmPriceDisplay(v,c,u,period,old,pct,created,detail){const base=money(v,c,u)+rentSuffix(period);const n=Number(pct);if(!old||!Number.isFinite(n)||n<=0||!created||Date.now()-Date.parse(created)>604800000)return base;const label=({ru:'Цена снижена',en:'Price reduced',ka:'ფასი შემცირდა',uk:'Ціну знижено'}[state.lang]||'Price reduced');const percent=n.toLocaleString(state.lang==='uk'?'uk-UA':state.lang==='ka'?'ka-GE':state.lang==='ru'?'ru-RU':'en-US',{maximumFractionDigits:1});return `<span style="display:flex;flex-direction:column;align-items:flex-start;gap:3px;min-width:0"><s style="font-size:12px;font-weight:500;color:#64748b">${money(old,c,null)}</s><span style="display:flex;align-items:center;flex-wrap:wrap;gap:5px">${base}<span style="font-size:11px;line-height:1.4;font-weight:700;color:#15803d;background:#dcfce7;border-radius:6px;padding:2px 5px">−${n<0.05?'&lt;0.1':percent}%</span></span>${detail?`<span style="font-size:12px;font-weight:500;color:#15803d">${label}</span>`:''}</span>`}
+function priceMarkup(x,cls){const d=x.price_drop||{};return `<div class="${cls}" data-mm-price-toggle data-rent-period="${rentPeriod(x)}" data-price="${esc(x.price)}" data-currency="${esc(x.currency||'')}" data-price-usd="${esc(x.price_usd??'')}" data-old-price="${esc(d.old||'')}" data-drop-percent="${esc(d.percent??'')}" data-drop-created="${esc(d.created_at||'')}" data-drop-detail="${cls==='detail-price'?'1':'0'}">${mmPriceDisplay(x.price,x.currency,x.price_usd,rentPeriod(x),d.old,d.percent,d.created_at,cls==='detail-price')}</div>`}
 function apiFetch(url,options={}){const headers=new Headers(options.headers||{});const init=tgInit();if(init)headers.set('X-Telegram-Init-Data',init);return fetch(url,{...options,headers})}
 function setActiveNav(name){document.querySelectorAll('.nav').forEach(b=>b.classList.toggle('active',b.dataset.nav===name));}
 function navTap(button){document.querySelectorAll('.nav').forEach(b=>b.classList.remove('tap'));button.classList.add('tap');setTimeout(()=>button.classList.remove('tap'),180)}
@@ -19754,6 +19755,7 @@ def mini_app_favorites():
         item["is_favorite"]=True
         _strip_public_listing_fields(item)
         _strip_listing_contact_fields(item)
+    _mm_attach_price_drops(items)
     return jsonify({"items":items,"has_more":has_more,"next_cursor":next_cursor,"usd_to_gel":_mm_usd_to_gel_display_rate()})
 
 
@@ -21139,6 +21141,7 @@ def mini_app_listings():
         _strip_public_listing_fields(item)
         _strip_listing_contact_fields(item)
 
+    _mm_attach_price_drops(items)
     items_by_id = {int(item["id"]): item for item in items}
     popular_items = [items_by_id[lid] for lid in popular_ids if lid in items_by_id]
     items = [items_by_id[lid] for lid in catalog_ids if lid in items_by_id]
@@ -22050,6 +22053,34 @@ def _ss_notification_pass():
     print("SAVED SEARCH PASS END:", counts, flush=True)
 
 
+def _mm_attach_price_drops(items):
+    """Public display only; one batched lookup per page, fail open."""
+    from decimal import Decimal
+    for item in items:
+        item.pop("price_drop", None)
+    try:
+        ids = sorted({int(x["id"]) for x in items})
+        if not ids:
+            return
+        latest = {}
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
+        for event in _ss_pages("mm_price_drop_events", {
+            "select": "id,listing_id,old_price,new_price,currency,created_at",
+            "listing_id": "in.(" + ",".join(map(str, ids)) + ")",
+            "created_at": "gte." + cutoff,
+        }):
+            latest[int(event["listing_id"])] = event
+        for item in items:
+            event = latest.get(int(item["id"]))
+            if not event or item.get("currency") != event["currency"]:
+                continue
+            old, new = Decimal(str(event["old_price"])), Decimal(str(event["new_price"]))
+            if old > new > 0 and Decimal(str(item.get("price"))) == new:
+                item["price_drop"] = {"old": str(old), "percent": float((old-new)*100/old), "created_at": event["created_at"]}
+    except Exception as exc:
+        print("PRICE DISPLAY ERROR:", repr(exc))
+
+
 def _pd_read(table, **params):
     rows = supabase_request("GET", table, params=params)
     if not isinstance(rows, list):
@@ -22297,6 +22328,7 @@ def mini_app_similar_listings(listing_id):
         summary["photos"] = [True] if str(row["id"]) in photo_ids else []
         summary["is_favorite"] = int(row["id"]) in favorites
         items.append(summary)
+    _mm_attach_price_drops(items)
     return jsonify({"items": items})
 
 
@@ -22381,6 +22413,7 @@ def mini_app_listing_detail(listing_id):
         LISTING_READ_EXECUTOR.submit(_track_mm_event, "listing_view", current_user.get("id"), listing_id)
     item["is_favorite"] = bool(favorite_future.result() or []) if favorite_future is not None else False
     _strip_public_listing_fields(item)
+    _mm_attach_price_drops([item])
     item.pop("views_count", None)
     if _mm_public_views_setting() is True:
         try:
@@ -22441,6 +22474,7 @@ def mini_app_seller_profile(seller_id):
         _strip_public_listing_fields(item)
         _strip_listing_contact_fields(item)
 
+    _mm_attach_price_drops(items)
     user = users[0]
     seller_name = " ".join(str(user.get(k) or "").strip() for k in ("first_name","last_name")).strip()
     return jsonify({
