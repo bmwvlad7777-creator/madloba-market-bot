@@ -172,6 +172,7 @@ _MEDIA_VISIBILITY_TTL = 3.0
 _MEDIA_VISIBILITY_MAX = 512
 _MEDIA_VISIBILITY = OrderedDict()
 _MEDIA_VISIBILITY_LOCK = threading.Lock()
+_MEDIA_VISIBILITY_FETCH_LOCKS = [threading.Lock() for _ in range(1024)]
 
 def _media_visibility_get(listing_id):
     with _MEDIA_VISIBILITY_LOCK:
@@ -22651,16 +22652,29 @@ def mini_app_media(listing_id, index):
     # round trips for every card photo, adding latency when a page has 20 cards.
     cached_visibility = _media_visibility_get(listing_id)
     _visibility_cache_hit = cached_visibility is not None
-    joined = ([{"listing_photos": cached_visibility}] if cached_visibility is not None else supabase_request(
-        "GET", "listings",
-        params={
-            "select": "id,listing_photos(photo_url,sort_order)",
-            "id": f"eq.{listing_id}",
-            "status": "eq.published",
-            "expires_at": f"gt.{_utc_now_iso()}",
-            "limit": "1",
-        },
-    ))
+    if cached_visibility is not None:
+        joined = [{"listing_photos": cached_visibility}]
+    else:
+        # Recheck after acquiring the bounded per-listing stripe: concurrent
+        # public requests can reuse the successful lookup without extending TTL.
+        with _MEDIA_VISIBILITY_FETCH_LOCKS[listing_id % len(_MEDIA_VISIBILITY_FETCH_LOCKS)]:
+            cached_visibility = _media_visibility_get(listing_id)
+            _visibility_cache_hit = cached_visibility is not None
+            if _visibility_cache_hit:
+                joined = [{"listing_photos": cached_visibility}]
+            else:
+                joined = supabase_request(
+                    "GET", "listings",
+                    params={
+                        "select": "id,listing_photos(photo_url,sort_order)",
+                        "id": f"eq.{listing_id}",
+                        "status": "eq.published",
+                        "expires_at": f"gt.{_utc_now_iso()}",
+                        "limit": "1",
+                    },
+                )
+                if joined:
+                    _media_visibility_put(listing_id, joined[0].get("listing_photos") or [])
     # PERF-11: measure the mandatory visibility lookup separately from image work.
     _media_visibility_ms = (time.perf_counter() - _perf_started) * 1000
     owner_media_authorized = False
@@ -22668,8 +22682,6 @@ def mini_app_media(listing_id, index):
         if joined:
             rows = joined[0].get("listing_photos") or []
             rows = sorted(rows, key=lambda row: row.get("sort_order") or 0)
-            if not _visibility_cache_hit:
-                _media_visibility_put(listing_id, rows)
         else:
             # Expired/unpublished photos remain available only to the authenticated owner.
             owner_row, owner_user, owner_user_id = _mini_app_owned_row(listing_id) if request.headers.get("X-Telegram-Init-Data") else (None, None, None)
