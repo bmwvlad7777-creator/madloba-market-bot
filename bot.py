@@ -20393,6 +20393,15 @@ def mini_app_listings():
         and not phone_like_search
     )
 
+    # AUD-02.1: overlap independent home ranking and cursor reads.
+    home_ranking_needed = page == 0 and not category and not catalog_all and not q and not cursor_has_advanced_filters
+    ranking_future = None
+    ranking_payload = {"p_city_ids": selected_city_ids or ([int(city_id)] if city_id else None)} if home_ranking_needed else None
+    if cursor_mode_active and home_ranking_needed:
+        ranking_future = LISTING_READ_EXECUTOR.submit(
+            supabase_request, "POST", "rpc/mm_popular_listings", payload=ranking_payload
+        )
+
     if cursor_mode_active:
         raw_cursor_id = str(request.args.get("cursor_id", "")).strip()
         try:
@@ -20416,6 +20425,8 @@ def mini_app_listings():
         )
         print(f"PERF listings_phase=cursor_rpc ms={(time.perf_counter() - _perf_phase_started) * 1000:.1f} rows={len(cursor_rows) if isinstance(cursor_rows, list) else -1}")
         if cursor_rows is None:
+            if ranking_future is not None:
+                ranking_future.cancel()
             return jsonify({"items": [], "has_next": False, "total_hint": 0, "error": "cursor_search_unavailable"}), 503
         has_next = len(cursor_rows) > per_page
         rows = cursor_rows[:per_page]
@@ -21165,10 +21176,12 @@ def mini_app_listings():
     # Home popularity uses the database ranking, independently of catalog pagination.
     popular_ids = []
     catalog_ids = [int(row["id"]) for row in rows]
-    if page == 0 and not category and not catalog_all and not q and not cursor_has_advanced_filters:
-        ranking = supabase_request("POST", "rpc/mm_popular_listings", payload={
-            "p_city_ids": selected_city_ids or ([int(city_id)] if city_id else None),
-        })
+    if home_ranking_needed:
+        _ranking_wait_started = time.perf_counter()
+        ranking = ranking_future.result() if ranking_future is not None else supabase_request(
+            "POST", "rpc/mm_popular_listings", payload=ranking_payload
+        )
+        print(f"PERF listings_phase=popular_wait ms={(time.perf_counter() - _ranking_wait_started) * 1000:.1f} parallel={int(ranking_future is not None)}")
         if isinstance(ranking, list):
             popular_ids = [int(r["listing_id"]) for r in ranking[:15] if r.get("listing_id") is not None]
         missing = [lid for lid in popular_ids if lid not in catalog_ids]
