@@ -74,6 +74,14 @@ app = Flask(__name__)
 # Listing photos are stored as Telegram file IDs, not multipart uploads.
 app.config["MAX_CONTENT_LENGTH"] = 18 * 1024 * 1024
 
+@app.before_request
+def _mm_validate_api_json_shape():
+    if request.path.startswith("/api/") and request.is_json:
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return jsonify({"error": "invalid_payload"}), 400
+
+
 # Reuse outbound HTTP connections instead of opening a new TCP/TLS connection
 # for every Supabase/Telegram request. Automatic retries are restricted to
 # idempotent methods so publishing or modifying listings is never duplicated.
@@ -17959,7 +17967,6 @@ def mini_app_submit_listing_report(listing_id):
         return jsonify({
             "ok": False,
             "error": "report_save_failed",
-            "detail": str(LAST_SUPABASE_ERROR or "Supabase returned no inserted row")[:500],
         }), 503
     return jsonify({"ok":True,"report_id":inserted[0].get("id")})
 
@@ -18356,6 +18363,8 @@ def _mini_app_authenticated_user():
     init_data = request.headers.get("X-Telegram-Init-Data", "")
     if not init_data:
         payload = request.get_json(silent=True) or {}
+        if not isinstance(payload, dict):
+            return None
         init_data = str(payload.get("init_data", ""))
     return validate_telegram_init_data(init_data)
 
@@ -19377,6 +19386,10 @@ def mini_app_update_listing(listing_id):
             return jsonify({"error":"channel_sync_failed",
                             "detail":"Цена сохранена, но пост Telegram не обновился. Повторите сохранение."}), 502
         return jsonify({"ok":True})
+    edit_status = str(row.get("status") or "").lower()
+    if edit_status not in {"archived", "sold", "pending", "rejected"}:
+        return jsonify({"error": "listing_state_changed"}), 409
+    edit_params = {"id": f"eq.{listing_id}", "user_id": f"eq.{user_id}", "status": f"eq.{edit_status}", "republish_lock_at": "is.null"}
     description = str(payload.get("description", "")).strip()[:5000]
     address = str(payload.get("address", "")).strip()[:300]
     phone = str(payload.get("phone", "")).strip()[:80]
@@ -19398,7 +19411,7 @@ def mini_app_update_listing(listing_id):
             price = float(raw_price)
         except ValueError:
             return jsonify({"error":"invalid_price"}), 400
-        if price < 0 or price > 100000000:
+        if not math.isfinite(price) or price < 0 or price > 100000000:
             return jsonify({"error":"invalid_price"}), 400
 
     metadata = dict(row.get("metadata") or {}) if isinstance(row.get("metadata"), dict) else {}
@@ -19433,42 +19446,14 @@ def mini_app_update_listing(listing_id):
     updated = supabase_request(
         "PATCH",
         "listings",
-        params={"id":f"eq.{listing_id}","user_id":f"eq.{user_id}"},
+        params=edit_params,
         payload=update_payload,
     )
 
-    # Если старые данные metadata мешают PATCH, повторяем только
-    # по основным колонкам. Само объявление при этом всё равно
-    # обновляется, а расширенные данные останутся в текущем metadata.
-    if updated is None and "rent_period" not in payload:
-        core_payload = dict(update_payload)
-        core_payload.pop("metadata", None)
-        updated = supabase_request(
-            "PATCH",
-            "listings",
-            params={"id":f"eq.{listing_id}","user_id":f"eq.{user_id}"},
-            payload=core_payload,
-        )
-
     if updated is None:
-        # Секрет Supabase сюда никогда не попадает; возвращаем только статус/текст ошибки.
-        return jsonify({
-            "error":"db_update_failed",
-            "detail": LAST_SUPABASE_ERROR or "Supabase отклонил UPDATE",
-        }), 503
-
-    # metadata обновляем отдельным запросом только если основной
-    # UPDATE прошёл без него. Это защищает редактирование от проблем
-    # с JSONB/старыми metadata в конкретной записи.
-    if "metadata" not in (updated[0] if isinstance(updated, list) and updated else {}):
-        metadata_result = supabase_request(
-            "PATCH",
-            "listings",
-            params={"id":f"eq.{listing_id}","user_id":f"eq.{user_id}"},
-            payload={"metadata": metadata},
-        )
-        if metadata_result is None:
-            print("MINI APP: metadata update skipped after successful core update")
+        return jsonify({"error": "db_update_failed"}), 503
+    if not isinstance(updated, list) or not updated:
+        return jsonify({"error": "listing_state_changed"}), 409
 
     # Синхронизируем уже опубликованный текст с каналом.
     if str(row.get("status") or "").lower() == "published":
@@ -19641,6 +19626,8 @@ def mini_app_republish_listing(listing_id):
     if not claimed:
         return jsonify({"error":"republish_in_progress"}), 409
 
+    row = claimed[0]
+
     def _release_republish_lock():
         supabase_request(
             "PATCH", "listings",
@@ -19714,13 +19701,15 @@ def mini_app_republish_listing(listing_id):
         params={"id":f"eq.{int(listing_id)}", "user_id":f"eq.{user_id}", "status":"eq.archived", "republish_lock_at":f"eq.{lock_time}"},
         payload={"status":"published", "published_at":_utc_now_iso(), "expires_at":(datetime.now(timezone.utc) + timedelta(days=10)).isoformat(), "reminder_sent_at":None, "reminder_3_sent_at":None, "reminder_2_sent_at":None, "reminder_1_sent_at":None, "channel_url":channel_url, "channel_message_id":message_id, "republish_lock_at":None},
     )
-    if updated is None:
+    if not isinstance(updated, list) or not updated:
         # Не оставляем новое сообщение в канале без связи с объявлением.
-        if message_id and CHANNEL_USERNAME:
-            try:
-                api("deleteMessage", {"chat_id":CHANNEL_USERNAME, "message_id":message_id})
-            except Exception:
-                pass
+        messages = tg_result if isinstance(tg_result, list) else [tg_result]
+        for message in messages:
+            if isinstance(message, dict) and message.get("message_id") and CHANNEL_USERNAME:
+                try:
+                    api("deleteMessage", {"chat_id": CHANNEL_USERNAME, "message_id": message["message_id"]})
+                except Exception:
+                    pass
         _release_republish_lock()
         return jsonify({"error":"db_update_failed"}), 503
 
