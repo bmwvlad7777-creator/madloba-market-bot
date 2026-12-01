@@ -1046,6 +1046,8 @@ def _price_number(value):
 # temporary Supabase failure never gets cached as a missing city.
 _SUPABASE_CITY_ID_CACHE = {}
 _SUPABASE_USER_ID_CACHE = {}
+_SUPABASE_CATEGORY_ID_CACHE = {}
+_SUPABASE_CATEGORY_ID_TTL = 300.0
 _SUPABASE_ID_CACHE_LOCK = threading.Lock()
 
 # PERF-03: cache the complete, mostly static city directory for the All feed.
@@ -1146,6 +1148,11 @@ def _supabase_category_id(category_key):
         str(category_key).strip().lower(),
     )
 
+    with _SUPABASE_ID_CACHE_LOCK:
+        cached = _SUPABASE_CATEGORY_ID_CACHE.get(category_slug)
+        if cached is not None and cached[0] > time.monotonic():
+            return cached[1]
+
     rows = supabase_request(
         "GET",
         "categories",
@@ -1155,7 +1162,15 @@ def _supabase_category_id(category_key):
             "limit": "1",
         },
     )
-    return rows[0]["id"] if rows else None
+    category_id = rows[0]["id"] if rows else None
+    if category_id is not None:
+        with _SUPABASE_ID_CACHE_LOCK:
+            if len(_SUPABASE_CATEGORY_ID_CACHE) >= 128:
+                _SUPABASE_CATEGORY_ID_CACHE.clear()
+            _SUPABASE_CATEGORY_ID_CACHE[category_slug] = (
+                time.monotonic() + _SUPABASE_CATEGORY_ID_TTL, category_id
+            )
+    return category_id
 
 
 def _supabase_user_id(telegram_id):
