@@ -207,7 +207,7 @@ _MEDIA_CACHE = OrderedDict()
 _MEDIA_CACHE_BYTES = 0
 _MEDIA_CACHE_LOCK = threading.Lock()
 # Bounded per-image fetch locks prevent duplicate upstream downloads.
-_MEDIA_FETCH_LOCKS = [threading.Lock() for _ in range(64)]
+_MEDIA_FETCH_LOCKS = [threading.Lock() for _ in range(1024)]
 _TELEGRAM_FILE_PATH_CACHE = {}
 _TELEGRAM_FILE_PATH_CACHE_TTL = 60 * 60
 
