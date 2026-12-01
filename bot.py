@@ -13089,7 +13089,7 @@ body .mm-support-fab:active,body #mmScrollTop:active,body .mm-support-fab:focus-
  <form class="mm-support-sheet" id="mmSupportForm">
   <div class="mm-support-head"><div class="mm-support-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 0 1 16 0v5a2 2 0 0 1-2 2h-2v-6h4M4 13h4v6H6a2 2 0 0 1-2-2z"/><path d="M9 20h3"/></svg></div><h2 class="mm-support-title" id="mmSupportTitle" data-i18n="support_title">Обратная связь</h2></div>
   <p class="mm-support-subtitle" data-i18n="support_subtitle">Напишите вопрос, сообщите о проблеме или предложите улучшение. Сообщение получит команда Madloba Market.</p>
-  <label class="mm-support-field" for="mmSupportTopic"><span data-i18n="support_topic">Тема обращения</span><select id="mmSupportTopic"><option value="question" data-i18n="support_topic_question">Вопрос</option><option value="listing" data-i18n="support_topic_listing">Проблема с объявлением</option><option value="bug" data-i18n="support_topic_bug">Ошибка в приложении</option><option value="idea" data-i18n="support_topic_idea">Предложение</option><option value="other" data-i18n="support_topic_other">Другое</option></select></label>
+  <label class="mm-support-field" for="mmSupportTopic"><span data-i18n="support_topic">Тема обращения</span><select id="mmSupportTopic"><option value="question" data-i18n="support_topic_question">Вопрос</option><option value="listing" data-i18n="support_topic_listing">Проблема с объявлением</option><option value="bug" data-i18n="support_topic_bug">Ошибка в приложении</option><option value="idea" data-i18n="support_topic_idea">Предложение</option><option value="privacy_delete" data-i18n="support_topic_privacy_delete">Запрос на удаление персональных данных</option><option value="other" data-i18n="support_topic_other">Другое</option></select></label>
   <label class="mm-support-field" for="mmSupportMessage"><span data-i18n="support_message_label">Ваше сообщение</span><textarea id="mmSupportMessage" maxlength="2000" required data-i18n-placeholder="support_message_placeholder" placeholder="Опишите, чем мы можем помочь…"></textarea></label>
   <div class="mm-support-actions"><button class="mm-support-cancel" id="mmSupportCancel" type="button" data-i18n="cancel">Отмена</button><button class="mm-support-send" id="mmSupportSend" type="submit" data-i18n="support_send">Отправить</button></div>
  </form>
@@ -13119,7 +13119,8 @@ function updateCityMultiCount(){if(!$('mmCityCount')||!$('cityMultiBtnText'))ret
 function openCityMulti(){cityDraft=state.selectedCities.slice();$('cityMultiModal').classList.add('show');$('cityMultiModal').setAttribute('aria-hidden','false');$('cityMultiBtn').setAttribute('aria-expanded','true');$('mmCitySearch').value='';renderCityMultiOptions();}
 function closeCityMulti(){cityDraft=null;updateCityMultiCount();$('cityMultiModal').classList.remove('show');$('cityMultiModal').setAttribute('aria-hidden','true');$('cityMultiBtn').setAttribute('aria-expanded','false')}
 function applyCityMulti(){if(!cityDraft||!cityDraft.length)return;state.selectedCities=Array.from(new Set(cityDraft)).filter(x=>allCitySlugs.includes(x));if(!state.selectedCities.length)return;cityDraft=null;state.city=state.selectedCities.length===1?state.selectedCities[0]:'all';localStorage.setItem('mm_selected_cities',JSON.stringify(state.selectedCities));localStorage.setItem('mm_city',state.city);$('citySelect').value=state.city;updateCityMultiCount();updateBestCityLabel();state.page=0;state.cursorIds=[null];state.filters={deal:'',sub:'',min_price:'',max_price:'',rooms:'',min_area:'',max_area:'',district:'',make:'',model:'',min_year:'',max_year:'',min_mileage:'',max_mileage:'',condition:'',pet_age:'',pet_breed:'',pet_gender:''};updateFilterVisibility();closeCityMulti();load(true);}
-function t(k){return (I18N[state.lang]&&I18N[state.lang][k])||I18N.ru[k]||k}
+const MM_LEGAL_WORDS={"ru": ["Я принимаю условия использования и понимаю, что указанные контакты будут доступны публично в каталоге и Telegram-канале.", "Запрос на удаление персональных данных", "Не удалось сохранить принятие условий. Попробуйте позже."], "en": ["I accept the terms of use and understand that the supplied contact details will be public in the catalog and Telegram channel.", "Personal data deletion request", "Could not save acceptance. Please try again later."], "ka": ["ვეთანხმები გამოყენების პირობებს და მესმის, რომ მითითებული საკონტაქტო მონაცემები საჯაროდ გამოჩნდება კატალოგსა და Telegram არხში.", "პერსონალური მონაცემების წაშლის მოთხოვნა", "თანხმობის შენახვა ვერ მოხერხდა. სცადეთ მოგვიანებით."], "uk": ["Я приймаю умови використання та розумію, що вказані контакти будуть публічними в каталозі й Telegram-каналі.", "Запит на видалення персональних даних", "Не вдалося зберегти прийняття умов. Спробуйте пізніше."]};
+function t(k){if(k==='support_topic_privacy_delete')return (MM_LEGAL_WORDS[state.lang]||MM_LEGAL_WORDS.ru)[1];return (I18N[state.lang]&&I18N[state.lang][k])||I18N.ru[k]||k}
 let mmCatalogView='grid';
 try{if(localStorage.getItem('mm_catalog_view_v1')==='wide')mmCatalogView='wide'}catch(e){}
 const MM_FOOTER_WORDS={"ru": ["Покупайте и продавайте по всей Грузии.", "О проекте", "Поддержка", "Telegram", "🇬🇪 Создано в Грузии", "Информация о проекте", "Безопасность", "Условия", "Конфиденциальность"], "en": ["Buy and sell across Georgia.", "About us", "Support", "Telegram", "🇬🇪 Made in Georgia", "Project information", "Safety", "Terms", "Privacy"], "ka": ["იყიდეთ და გაყიდეთ მთელ საქართველოში.", "პროექტის შესახებ", "მხარდაჭერა", "Telegram", "🇬🇪 შექმნილია საქართველოში", "ინფორმაცია პროექტის შესახებ", "უსაფრთხოება", "პირობები", "კონფიდენციალურობა"], "uk": ["Купуйте та продавайте по всій Грузії.", "Про проєкт", "Підтримка", "Telegram", "🇬🇪 Створено в Грузії", "Інформація про проєкт", "Безпека", "Умови", "Конфіденційність"]};
@@ -14060,7 +14061,7 @@ async function mmAndroidNormalizePhoto(file){
  return new File([file],(file.name||'photo').replace(/\.[^.]+$/,'')+'.'+ext,{type:mime,lastModified:file.lastModified});
 }
 $('mmPostPhotos').addEventListener('change',async e=>{const files=Array.from(e.target.files||[]);if(mmPostPhotos.length+files.length>10){$('mmPostError').textContent=mmPostText('photoLimit');e.target.value='';return}for(const file of files){let prepared;try{const source=mmAndroidPhotoPicker?await mmAndroidNormalizePhoto(file):file;prepared=source?await mmPostPreparePhoto(source):null}catch(err){if(!mmAndroidPhotoPicker)throw err;console.warn('MM Android photo read failed',err);prepared=null}if(!prepared){$('mmPostError').textContent=mmPostText('photoType');continue}mmDraftAddPhoto({file:prepared,url:null});mmDraftSave();await mmDraftPhotoSave()}mmDraftSave();e.target.value=''});
-$('mmPostNext').addEventListener('click',async()=>{const d=mmPostCollect();$('mmPostError').textContent='';if(!mmPostPreviewMode){const err=mmPostValidate(d);if(err){$('mmPostError').textContent=err;return}$('mmPostPreview').textContent=mmPostPreview(d);$('mmPostPreview').classList.add('show');mmPostPreviewMode=true;$('mmPostNext').textContent=mmPostText('send');$('mmPostCancel').textContent=mmPostText('back');return}const btn=$('mmPostNext');btn.disabled=true;btn.textContent=mmPostText('sending');try{
+$('mmPostNext').addEventListener('click',async()=>{const d=mmPostCollect();$('mmPostError').textContent='';if(!mmPostPreviewMode){const err=mmPostValidate(d);if(err){$('mmPostError').textContent=err;return}$('mmPostPreview').textContent=mmPostPreview(d);$('mmPostPreview').classList.add('show');mmPostPreviewMode=true;$('mmPostNext').textContent=mmPostText('send');$('mmPostCancel').textContent=mmPostText('back');return}const legalWords=MM_LEGAL_WORDS[state.lang]||MM_LEGAL_WORDS.ru;if(!window.confirm(legalWords[0]))return;d.legal_version='2026-12-01.1';d.legal_accepted=true;const btn=$('mmPostNext');btn.disabled=true;btn.textContent=mmPostText('sending');try{
  const pending=mmPostPhotos.filter(photo=>!photo.url);
  const total=mmPostPhotos.length;
  let uploaded=total-pending.length;
@@ -14085,7 +14086,7 @@ $('mmPostNext').addEventListener('click',async()=>{const d=mmPostCollect();$('mm
  await Promise.all(Array.from({length:Math.min(3,pending.length)},()=>uploadWorker()));
  if(firstError)throw firstError;
  btn.textContent=mmPostText('sending');
- d.photos=mmPostPhotos.map(x=>x.url).filter(Boolean);d.submission_key=mmPostSubmissionKey();const r=await apiFetch('/api/listing-submit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(d)});const result=await r.json().catch(()=>({}));if(!r.ok||!result.ok)throw new Error(result.message||result.error||'submit_failed');toast(mmPostText('sent')+result.request_id);mmPostSubmissionClear();await mmDraftClear();mmPostPhotos=[];$('listingPostView').classList.remove('show');$('listingPostView').hidden=true;document.body.classList.remove('mm-post-modal-open','mm-post-keyboard-open');showHome()}catch(err){console.error('MM POST SUBMIT',err);$('mmPostError').textContent=err.message==='photo_missing'||err.message==='photo_storage_upload_failed'||err.message==='storage_bucket_not_resolved'?mmPostText('photoFail'):(err.message||'Не удалось отправить объявление.');}finally{btn.disabled=false;btn.textContent=mmPostText('send')}});
+ d.photos=mmPostPhotos.map(x=>x.url).filter(Boolean);d.submission_key=mmPostSubmissionKey();const r=await apiFetch('/api/listing-submit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(d)});const result=await r.json().catch(()=>({}));if(!r.ok||!result.ok)throw new Error(result.error==='legal_acceptance_unavailable'||result.error==='legal_acceptance_required'?legalWords[2]:(result.message||result.error||'submit_failed'));toast(mmPostText('sent')+result.request_id);mmPostSubmissionClear();await mmDraftClear();mmPostPhotos=[];$('listingPostView').classList.remove('show');$('listingPostView').hidden=true;document.body.classList.remove('mm-post-modal-open','mm-post-keyboard-open');showHome()}catch(err){console.error('MM POST SUBMIT',err);$('mmPostError').textContent=err.message==='photo_missing'||err.message==='photo_storage_upload_failed'||err.message==='storage_bucket_not_resolved'?mmPostText('photoFail'):(err.message||'Не удалось отправить объявление.');}finally{btn.disabled=false;btn.textContent=mmPostText('send')}});
 async function mmPostBack(){if(mmPostPreviewMode){mmPostPreviewMode=false;$('mmPostPreview').classList.remove('show');$('mmPostNext').textContent=mmPostText('preview');$('mmPostCancel').textContent=mmPostText('cancel');return} mmDraftSave();await mmDraftPhotoQueue;$('listingPostView').classList.remove('show');$('listingPostView').hidden=true;document.body.classList.remove('mm-post-modal-open','mm-post-keyboard-open');showHome()}
 $('mmPostCancel').onclick=mmPostBack;$('listingPostBack').onclick=mmPostBack;$('listingPostView').addEventListener('click',e=>{if(e.target===$('listingPostView'))mmPostBack()});
 
@@ -18412,6 +18413,10 @@ def mini_app_listing_submit():
     limited = _mm_rate_limit_guard("listing_submit", telegram_id, 5, 300)
     if limited:
         return limited
+    if body.get("legal_accepted") is not True or body.get("legal_version") != "2026-12-01.1":
+        return jsonify({"ok": False, "error": "legal_acceptance_required"}), 400
+    if not runtime_state_save(f"legal_acceptance:{telegram_id}:2026-12-01.1", {"version": "2026-12-01.1", "accepted_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "public_contacts_acknowledged": True}):
+        return jsonify({"ok": False, "error": "legal_acceptance_unavailable"}), 503
 
     category_key = str(body.get("category_key") or "").strip()
     subcategory_key = str(body.get("subcategory_key") or "").strip()
@@ -18669,7 +18674,7 @@ def mini_app_support():
     topic_key = str(payload.get("topic") or "other").strip().lower()
     topic_labels = {
         "question": "Вопрос", "listing": "Проблема с объявлением",
-        "bug": "Ошибка в приложении", "idea": "Предложение", "other": "Другое",
+        "bug": "Ошибка в приложении", "idea": "Предложение", "privacy_delete": "Удаление персональных данных", "other": "Другое",
     }
     if not message:
         return jsonify({"ok": False, "error": "empty_message"}), 400
@@ -18689,6 +18694,10 @@ def mini_app_support():
     city_key = str(payload.get("city") or "batumi").lower()
     city_label = {"batumi": "Batumi", "tbilisi": "Tbilisi"}.get(city_key, "Не указан")
     topic = topic_labels.get(topic_key, topic_labels["other"])
+    if topic_key == "privacy_delete":
+        message = "[PERSONAL DATA DELETION REQUEST]\n" + message
+        if len(message) > 2000:
+            return jsonify({"ok": False, "error": "message_too_long"}), 400
     lang = str(payload.get("lang") or "ru").strip().lower()[:8]
 
     # Persist first: the admin panel reads this durable inbox, Telegram is only a notification.
@@ -18698,7 +18707,7 @@ def mini_app_support():
         "full_name": full_name or None,
         "city": city_label,
         "lang": lang,
-        "topic": topic_key if topic_key in topic_labels else "other",
+        "topic": topic_key if topic_key in topic_labels and topic_key != "privacy_delete" else "other",
         "message": message,
         "status": "new",
     })
