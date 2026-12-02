@@ -77,6 +77,9 @@ app.config["MAX_CONTENT_LENGTH"] = 18 * 1024 * 1024
 @app.before_request
 def _mm_validate_api_json_shape():
     if request.path.startswith("/api/") and request.is_json:
+        # Read-only requests may carry a JSON Content-Type without a body.
+        if request.method in ("GET", "HEAD", "OPTIONS") and not request.get_data(cache=True):
+            return None
         payload = request.get_json(silent=True)
         if not isinstance(payload, dict):
             return jsonify({"error": "invalid_payload"}), 400
