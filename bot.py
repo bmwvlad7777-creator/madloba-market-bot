@@ -1886,39 +1886,28 @@ def save_listing_to_supabase(data, publish_result, user_chat_id=None):
         "metadata": metadata,
     }
 
-    created = supabase_request("POST", "listings", payload=payload)
-    if not created:
-        LAST_SUPABASE_ERROR = LAST_SUPABASE_ERROR or "Supabase did not return the created listing row"
-        print("SUPABASE: publication blocked — listing insert failed:", LAST_SUPABASE_ERROR)
+    first_message = result[0] if isinstance(result, list) and result else result
+    chat = first_message.get("chat") if isinstance(first_message, dict) else None
+    chat_id = chat.get("id") if isinstance(chat, dict) else None
+    if not chat_id or not message_id:
+        LAST_SUPABASE_ERROR = "Missing confirmed Telegram publication identity"
         return None
-
-    row = created[0]
-    listing_id = row.get("id")
-
     photos = [
-        {
-            "listing_id": listing_id,
-            "photo_url": str(photo),
-            "sort_order": index,
-        }
-        for index, photo in enumerate(data.get("photos", []))
-        if photo
+        {"photo_url": str(photo), "sort_order": index}
+        for index, photo in enumerate(data.get("photos", [])) if photo
     ]
-
-    if photos:
-        inserted_photos = supabase_request(
-            "POST",
-            "listing_photos",
-            payload=photos,
-        )
-        if not inserted_photos:
-            LAST_SUPABASE_ERROR = LAST_SUPABASE_ERROR or "Supabase did not save listing photos"
-            print("SUPABASE: photo insert failed; rolling back listing", listing_id, LAST_SUPABASE_ERROR)
-            supabase_request("DELETE", "listings", params={"id": f"eq.{listing_id}"})
-            return None
-
-    _record_listing_status_change(listing_id, None, "published", "initial_publication_after_moderation", "system")
-    return _row_to_listing({**row, "listing_photos": photos})
+    saved = supabase_request("POST", "rpc/mm_save_initial_publication", payload={
+        "p_chat_id": chat_id, "p_message_id": message_id,
+        "p_listing": payload, "p_photos": photos,
+    })
+    if not isinstance(saved, dict) or not isinstance(saved.get("row"), dict) or not saved["row"].get("id") or not isinstance(saved.get("photos"), list):
+        LAST_SUPABASE_ERROR = LAST_SUPABASE_ERROR or "Atomic publication not confirmed"
+        return None
+    row = saved["row"]
+    _media_visibility_invalidate()
+    if saved.get("created") is True:
+        _record_listing_status_change(row["id"], None, "published", "initial_publication_after_moderation", "system")
+    return _row_to_listing({**row, "listing_photos": saved["photos"]})
 
 
 def register_published_listing(data, publish_result, user_chat_id=None):
