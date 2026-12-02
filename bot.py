@@ -342,7 +342,7 @@ def _persistent_thumb_get(photo_ref):
     bucket, path = target
     try:
         response = HTTP_SESSION.get(
-            _persistent_thumb_url(bucket, path),
+            _persistent_thumb_url(bucket, path).replace("/storage/v1/object/", "/storage/v1/object/authenticated/", 1),
             headers={"apikey": SUPABASE_SECRET_KEY,
                      "Authorization": f"Bearer {SUPABASE_SECRET_KEY}"},
             timeout=(1, 1), allow_redirects=False)
@@ -2292,18 +2292,74 @@ CURRENCIES = {
 # TELEGRAM API
 # ============================================================
 
+def _storage_authenticated_request(photo_ref):
+    """Resolve stored photo references to an authenticated Storage GET."""
+    parsed = urllib.parse.urlparse(photo_ref)
+    base = urllib.parse.urlparse(SUPABASE_URL)
+    if (parsed.scheme != "https" or base.scheme != "https"
+            or parsed.netloc != base.netloc or parsed.username is not None
+            or parsed.password is not None or parsed.port not in (None, 443)
+            or not parsed.path.startswith("/storage/v1/") or not SUPABASE_SECRET_KEY):
+        raise ValueError("invalid_storage_reference")
+    target = _storage_object_from_url(photo_ref)
+    if not target or any(part in (".", "..") for part in target[1].split("/")):
+        raise ValueError("invalid_storage_reference")
+    bucket, path = target
+    url = (f"{SUPABASE_URL}/storage/v1/object/authenticated/"
+           f"{urllib.parse.quote(bucket, safe='')}/{urllib.parse.quote(path, safe='/')}")
+    return url, {"apikey": SUPABASE_SECRET_KEY,
+                 "Authorization": f"Bearer {SUPABASE_SECRET_KEY}"}
+
+
+def _telegram_storage_photo_payload(method, data):
+    """Upload Storage images as multipart; retain Telegram file IDs unchanged."""
+    payload = dict(data or {})
+    files = {}
+    def attach(ref):
+        if not isinstance(ref, str) or not _storage_object_from_url(ref):
+            return ref
+        url, headers = _storage_authenticated_request(ref)
+        with HTTP_SESSION.get(url, headers=headers, timeout=(5, 20),
+                              allow_redirects=False, stream=True) as response:
+            if response.status_code != 200:
+                raise ValueError("storage_photo_unavailable")
+            content = bytearray()
+            for chunk in response.iter_content(65536):
+                content.extend(chunk)
+                if len(content) > 5 * 1024 * 1024:
+                    raise ValueError("storage_photo_too_large")
+        if content.startswith(b"\xff\xd8\xff"):
+            ext, mime = "jpg", "image/jpeg"
+        elif content.startswith(b"\x89PNG\r\n\x1a\n"):
+            ext, mime = "png", "image/png"
+        elif content[:4] == b"RIFF" and content[8:12] == b"WEBP":
+            ext, mime = "webp", "image/webp"
+        else:
+            raise ValueError("invalid_storage_photo")
+        name = f"mm_photo_{len(files)}"
+        files[name] = (f"{name}.{ext}", bytes(content), mime)
+        return "attach://" + name
+    if method == "sendPhoto":
+        payload["photo"] = attach(payload.get("photo"))
+    elif method == "sendMediaGroup":
+        payload["media"] = [dict(item, media=attach(item.get("media")))
+                            if item.get("type") == "photo" else dict(item)
+                            for item in payload.get("media", [])]
+    if files:
+        payload = {k: json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list, bool)) else v
+                   for k, v in payload.items() if v is not None}
+    return payload, files
+
+
 def api(method, data=None):
 
     try:
 
-        response = requests.post(
-
-            f"{API}/{method}",
-
-            json=data or {},
-
-            timeout=25
-        )
+        payload, files = _telegram_storage_photo_payload(method, data) if method in ("sendPhoto", "sendMediaGroup") else (data or {}, {})
+        if files:
+            response = requests.post(f"{API}/{method}", data=payload, files=files, timeout=25)
+        else:
+            response = requests.post(f"{API}/{method}", json=payload, timeout=25)
 
         result = response.json()
 
@@ -17312,8 +17368,9 @@ def _mm_hybrid_screen(data):
                 origin = urllib.parse.urlparse(SUPABASE_URL or "")
                 if parsed.scheme != "https" or not origin.hostname or parsed.hostname != origin.hostname or parsed.username is not None or parsed.password is not None or parsed.port not in (None, 443):
                     return "manual_review"
-                url = ref
+                url, download_headers = _storage_authenticated_request(ref)
             else:
+                download_headers = {}
                 if not re.fullmatch(r"[A-Za-z0-9_-]+", ref):
                     return "manual_review"
                 info = api("getFile", {"file_id": ref})
@@ -17321,7 +17378,7 @@ def _mm_hybrid_screen(data):
                 if not isinstance(path, str) or not re.fullmatch(r"[A-Za-z0-9_./-]+", path) or path.startswith("/") or ".." in path.split("/"):
                     return "unavailable"
                 url = f"https://api.telegram.org/file/bot{BOT_TOKEN}/{path}"
-            with HTTP_SESSION.get(url, timeout=(5, 15), allow_redirects=False, stream=True) as response:
+            with HTTP_SESSION.get(url, headers=download_headers, timeout=(5, 15), allow_redirects=False, stream=True) as response:
                 if response.status_code != 200:
                     return "unavailable"
                 content = bytearray()
@@ -17514,8 +17571,9 @@ def mini_app_admin_moderation_photo(request_id, photo_index):
                 or parsed_url.port not in (None, 443)
             ):
                 return jsonify({"error":"photo_not_found"}), 404
+            storage_url, storage_headers = _storage_authenticated_request(photo_ref)
             image_response = HTTP_SESSION.get(
-                photo_ref, timeout=(5, 25), allow_redirects=False
+                storage_url, headers=storage_headers, timeout=(5, 25), allow_redirects=False
             )
             if 300 <= image_response.status_code < 400:
                 image_response.close()
@@ -22810,7 +22868,8 @@ def mini_app_media(listing_id, index):
                     or photo_url.port not in (None, 443)
                 ):
                     return "Not found", 404
-                upstream=HTTP_SESSION.get(photo_ref,timeout=(5, 15),allow_redirects=False,stream=True)
+                storage_url, storage_headers = _storage_authenticated_request(photo_ref)
+                upstream=HTTP_SESSION.get(storage_url,headers=storage_headers,timeout=(5, 15),allow_redirects=False,stream=True)
                 if 300 <= upstream.status_code < 400:
                     upstream.close()
                     return "Not found",404
