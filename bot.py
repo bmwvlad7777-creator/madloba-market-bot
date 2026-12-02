@@ -10666,14 +10666,14 @@ html,body{width:100%!important;max-width:100%!important;overflow-x:clip!importan
 <style id="madloba-photo-viewer-swipe-v1">
 #detailView #detailContent .detail-photo{touch-action:pan-y;cursor:zoom-in;}
 #detailView #detailContent .detail-photo img{object-fit:contain!important;object-position:center!important;}
-#mmPhotoViewer{position:fixed;inset:0;z-index:100000;background:rgba(0,0,0,.96);display:none;align-items:center;justify-content:center;--mm-pv-top:max(104px,calc(var(--tg-safe-area-inset-top,0px) + var(--tg-content-safe-area-inset-top,0px) + 12px),calc(env(safe-area-inset-top,0px) + 64px));padding:calc(var(--mm-pv-top) + 52px) 10px calc(42px + env(safe-area-inset-bottom));box-sizing:border-box;touch-action:pan-y;}
+#mmPhotoViewer{position:fixed;inset:0;z-index:100000;background:#000;display:none;align-items:center;justify-content:center;--mm-pv-top:max(104px,calc(var(--tg-safe-area-inset-top,0px) + var(--tg-content-safe-area-inset-top,0px) + 12px),calc(env(safe-area-inset-top,0px) + 64px));padding:48px max(4px,env(safe-area-inset-right)) calc(48px + env(safe-area-inset-bottom)) max(4px,env(safe-area-inset-left));box-sizing:border-box;touch-action:pan-y;}
 #mmPhotoViewer.show{display:flex;}
 #mmPhotoViewerImg{display:block;max-width:100%;max-height:100%;width:auto;height:auto;object-fit:contain;user-select:none;-webkit-user-drag:none;}
 #mmPhotoViewer .mm-pv-close{position:absolute;top:var(--mm-pv-top);right:max(14px,calc(var(--tg-safe-area-inset-right,0px) + var(--tg-content-safe-area-inset-right,0px) + 10px));min-width:44px;height:44px;padding:0 14px;display:flex;align-items:center;justify-content:center;gap:7px;border:1px solid #747780;border-radius:22px;background:#303238;color:#fff;font-size:14px;font-weight:700;line-height:1;z-index:3;box-shadow:0 2px 8px rgba(0,0,0,.35);}#mmPhotoViewer .mm-pv-close-icon{font-size:26px;font-weight:400;line-height:1;}#mmPhotoViewer .mm-pv-arrow[hidden]{display:none!important;}
-#mmPhotoViewer .mm-pv-arrow{position:absolute;top:50%;transform:translateY(-50%);width:44px;height:52px;border-radius:16px;background:rgba(255,255,255,.18);color:#fff;font-size:32px;z-index:2;}
+#mmPhotoViewer .mm-pv-arrow{position:absolute;top:50%;transform:translateY(-50%);width:44px;height:52px;border-radius:16px;background:rgba(0,0,0,.72);border:1px solid rgba(255,255,255,.38);color:#fff;font-size:32px;z-index:2;}
 #mmPhotoViewer .mm-pv-prev{left:8px;}#mmPhotoViewer .mm-pv-next{right:8px;}
 #mmPhotoViewer .mm-pv-count{position:absolute;bottom:calc(14px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);padding:7px 12px;border-radius:999px;background:rgba(255,255,255,.18);color:#fff;font-size:14px;font-weight:700;}
-@media(min-width:600px){#mmPhotoViewer{padding-left:64px;padding-right:64px;}#mmPhotoViewer .mm-pv-prev{left:16px;}#mmPhotoViewer .mm-pv-next{right:16px;}}
+@media(min-width:600px){#mmPhotoViewer{padding-left:max(12px,env(safe-area-inset-left));padding-right:max(12px,env(safe-area-inset-right));}#mmPhotoViewer .mm-pv-prev{left:16px;}#mmPhotoViewer .mm-pv-next{right:16px;}}
 </style>
 
 <style id="madloba-listing-detail-photo-and-bottom-safe-v1">
