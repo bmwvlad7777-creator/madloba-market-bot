@@ -13050,8 +13050,9 @@ body.mm-post-keyboard-open #listingPostView .mm-post-card{max-height:var(--mm-po
 
 <style id="mm-similar-rail-fix">
 html body #mmSimilarSection{margin:16px 0 8px!important;min-width:0!important;max-width:100%!important}
+html body #mmSimilarSection .section-head{margin-inline:var(--mm-detail-inline-inset,13px)!important;padding:0!important;}
 html body #mmSimilarSection .section-head h2{font-size:20px!important;line-height:1.2!important;font-weight:750!important;margin:0 0 8px!important}
-html body #mmSimilarSection .best-row{display:flex!important;grid-template-columns:none!important;gap:8px!important;overflow-x:auto!important;overflow-y:hidden!important;scroll-snap-type:x proximity;scrollbar-width:none;padding:2px 1px 5px!important;min-width:0!important;max-width:100%!important}
+html body #mmSimilarSection .best-row{display:flex!important;grid-template-columns:none!important;gap:8px!important;overflow-x:auto!important;overflow-y:hidden!important;scroll-snap-type:x proximity;scrollbar-width:none;box-sizing:border-box;padding:2px var(--mm-detail-inline-inset,13px) 5px!important;scroll-padding-inline:var(--mm-detail-inline-inset,13px);min-width:0!important;max-width:100%!important}
 #mmSimilarSection .best-row::-webkit-scrollbar{display:none}
 html body #mmSimilarSection .best-card{position:relative!important;display:flex!important;flex-direction:column!important;flex:0 0 clamp(128px,38vw,170px)!important;width:clamp(128px,38vw,170px)!important;min-width:0!important;max-width:none!important;height:auto!important;min-height:0!important;max-height:none!important;border:1px solid #e7edf3!important;border-radius:12px!important;overflow:hidden!important;scroll-snap-align:start;background:white!important;box-shadow:none!important}
 html body #mmSimilarSection .best-photo{height:100px!important;min-height:100px!important;max-height:100px!important;flex:0 0 100px!important;overflow:hidden!important}
@@ -15155,13 +15156,15 @@ body.mm-detail-open{padding-top:0!important;}
   min-height:155px!important;
   max-height:168px!important;
 }
+#detailView #detailContent{--mm-detail-inline-inset:13px;}
 #detailView #detailContent .detail-body{
-  padding:10px 13px 12px!important;
+  padding:10px var(--mm-detail-inline-inset) 12px!important;
 }
 @media(max-width:390px){
   #detailView{padding-top:max(88px,calc(var(--tg-content-safe-area-inset-top,0px) + 18px),calc(var(--tg-safe-area-inset-top,0px) + 60px),calc(env(safe-area-inset-top,0px) + 60px))!important;}
   #detailView #detailContent .detail-photo{height:155px!important;min-height:155px!important;max-height:155px!important;}
-  #detailView #detailContent .detail-body{padding:9px 12px 11px!important;}
+  #detailView #detailContent{--mm-detail-inline-inset:12px;}
+  #detailView #detailContent .detail-body{padding:9px var(--mm-detail-inline-inset) 11px!important;}
 }
 
 /* Final detail-page clearance above the fixed bottom navigation.
