@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 import math
+import ipaddress
 import gzip
 import uuid
 
@@ -83,6 +84,76 @@ def _mm_validate_api_json_shape():
         payload = request.get_json(silent=True)
         if not isinstance(payload, dict):
             return jsonify({"error": "invalid_payload"}), 400
+
+
+# AUD-04.5.3: bounded, per-process protection for public read endpoints.
+# Keep the existing distributed write limits unchanged. Render's public
+# Cloudflare ingress overwrites CF-Connecting-IP; never trust arbitrary XFF.
+# Missing/invalid ingress identity is deliberately not grouped under the proxy IP.
+_MM_PUBLIC_READ_SCOPES = {
+    "mini_app_listings": "catalog",
+    "mini_app_auto_options": "catalog",
+    "mini_app_recent_listings": "catalog",
+    "mini_app_similar_listings": "catalog",
+    "mini_app_listing_detail": "catalog",
+    "mini_app_seller_profile": "catalog",
+    "mini_app_media": "media",
+}
+# (burst capacity, sustained requests per second), per IP and scope.
+_MM_PUBLIC_READ_LIMITS = {"catalog": (120, 2.0), "media": (300, 5.0)}
+_MM_PUBLIC_READ_MAX_KEYS = 16384
+_MM_PUBLIC_READ_BUCKETS = OrderedDict()
+_MM_PUBLIC_READ_LOCK = threading.Lock()
+
+
+def _mm_public_read_identity(value):
+    if not value or len(value) > 64 or "%" in value:
+        return None
+    try:
+        addr = ipaddress.ip_address(value.strip())
+        if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped:
+            addr = addr.ipv4_mapped
+    except ValueError:
+        return None
+    return hmac.new(BOT_TOKEN.encode("utf-8"), ("public-read:" + str(addr)).encode("ascii"), hashlib.sha256).digest()
+
+
+def _mm_public_read_consume(scope, identity):
+    capacity, refill = _MM_PUBLIC_READ_LIMITS[scope]
+    key = (scope, identity)
+    with _MM_PUBLIC_READ_LOCK:
+        now = time.monotonic()
+        entry = _MM_PUBLIC_READ_BUCKETS.get(key)
+        tokens = float(capacity) if entry is None else min(float(capacity), entry[0] + max(0.0, now - entry[1]) * refill)
+        if tokens < 1.0:
+            retry_after = max(1, math.ceil((1.0 - tokens) / refill))
+        else:
+            tokens -= 1.0
+            retry_after = 0
+        _MM_PUBLIC_READ_BUCKETS[key] = (tokens, now)
+        _MM_PUBLIC_READ_BUCKETS.move_to_end(key)
+        if len(_MM_PUBLIC_READ_BUCKETS) > _MM_PUBLIC_READ_MAX_KEYS:
+            _MM_PUBLIC_READ_BUCKETS.popitem(last=False)
+    return retry_after
+
+
+@app.before_request
+def _mm_public_read_guard():
+    if request.method not in ("GET", "HEAD"):
+        return None
+    scope = _MM_PUBLIC_READ_SCOPES.get(request.endpoint)
+    if scope is None:
+        return None
+    identity = _mm_public_read_identity(request.headers.get("CF-Connecting-IP", ""))
+    if identity is None:
+        return None
+    retry_after = _mm_public_read_consume(scope, identity)
+    if not retry_after:
+        return None
+    response = jsonify({"ok": False, "error": "rate_limit_exceeded", "retry_after_seconds": retry_after})
+    response.headers["Retry-After"] = str(retry_after)
+    response.headers["Cache-Control"] = "no-store"
+    return response, 429
 
 
 # Reuse outbound HTTP connections instead of opening a new TCP/TLS connection
@@ -2356,6 +2427,37 @@ def _telegram_storage_photo_payload(method, data):
     return payload, files
 
 
+# SEC-LOG-01: never log Telegram payloads, response bodies or exception URLs.
+def _mm_tg_log_summary(result):
+    if not isinstance(result, dict):
+        return {"ok": False, "reason": "invalid_response"}
+    summary = {"ok": result.get("ok") is True}
+    if summary["ok"]:
+        return summary
+    code = result.get("error_code")
+    if type(code) is int and 100 <= code <= 599:
+        summary["error_code"] = code
+    description = result.get("description")
+    description = description.lower() if isinstance(description, str) else ""
+    for fragment, reason in (
+        ("message is not modified", "not_modified"),
+        ("message to delete not found", "message_not_found"),
+        ("message can't be deleted", "delete_not_allowed"),
+        ("message can not be deleted", "delete_not_allowed"),
+        ("bot was blocked", "bot_blocked"),
+        ("chat not found", "chat_not_found"),
+        ("too many requests", "rate_limited"),
+        ("unauthorized", "unauthorized"),
+        ("forbidden", "forbidden"),
+    ):
+        if fragment in description:
+            summary["reason"] = reason
+            break
+    else:
+        summary["reason"] = "telegram_error" if "error_code" in summary else "request_failed"
+    return summary
+
+
 def api(method, data=None):
 
     try:
@@ -2368,10 +2470,7 @@ def api(method, data=None):
 
         result = response.json()
 
-        print(
-            method,
-            result
-        )
+        print("TG_API", method, "http", response.status_code, _mm_tg_log_summary(result))
 
         return result
 
@@ -2380,7 +2479,7 @@ def api(method, data=None):
         print(
             "API ERROR:",
             method,
-            repr(error)
+            type(error).__name__
         )
 
         return {
@@ -2428,7 +2527,7 @@ def send_admin_reply_keyboard(chat_id):
     if isinstance(result, dict) and result.get("ok"):
         ADMIN_REPLY_KEYBOARD_INSTALLED.add(str(chat_id))
     else:
-        print("ADMIN REPLY KEYBOARD INSTALL ERROR:", str(result)[:400])
+        print("ADMIN REPLY KEYBOARD INSTALL ERROR:", _mm_tg_log_summary(result))
     return result
 
 
@@ -2440,7 +2539,7 @@ def delete_admin_button_message(chat_id, message):
     if message_id:
         result = api("deleteMessage", {"chat_id": chat_id, "message_id": message_id})
         if not isinstance(result, dict) or not result.get("ok"):
-            print("ADMIN BUTTON MESSAGE DELETE ERROR:", str(result)[:300])
+            print("ADMIN BUTTON MESSAGE DELETE ERROR:", _mm_tg_log_summary(result))
 
 
 def send(
@@ -4860,7 +4959,7 @@ def show_moderation_photos(admin_chat_id, request_id):
             ]
 
     if not isinstance(result, dict) or not result.get("ok"):
-        print("MODERATION PHOTO PREVIEW ERROR:", request_id, str(result)[:500])
+        print("MODERATION PHOTO PREVIEW ERROR:", request_id, _mm_tg_log_summary(result))
         photo_text = f"<b>📷 ФОТО · ЗАЯВКА #{request_id}</b>\n⚠️ Не удалось загрузить фотографии."
     else:
         item["photo_preview_chat_id"] = admin_chat_id
@@ -7065,7 +7164,7 @@ def _handle_update_core(
                 if isinstance(result, dict) and result.get("ok"):
                     delivered += 1
                 else:
-                    print("MADLOBA SUPPORT USER REPLY DELIVERY ERROR:", admin_id, str(result)[:300])
+                    print("MADLOBA SUPPORT USER REPLY DELIVERY ERROR:", _mm_tg_log_summary(result))
 
             if delivered:
                 send(chat_id, "✅ Ваш ответ передан команде Madloba Market. Мы ответим здесь же в Telegram.")
@@ -19039,7 +19138,7 @@ def mini_app_support():
         if isinstance(result, dict) and result.get("ok"):
             delivered += 1
         else:
-            print("MADLOBA SUPPORT DELIVERY ERROR:", admin_id, str(result)[:300])
+            print("MADLOBA SUPPORT DELIVERY ERROR:", _mm_tg_log_summary(result))
     # The ticket is already safely stored. A Telegram notification failure must not
     # make the user resend the same message and create duplicate tickets.
     return jsonify({"ok": True, "ticket_id": ticket_id, "notification_delivered": bool(delivered)})
@@ -19155,7 +19254,7 @@ def _delete_listing_channel_messages(row):
                 "description": str(description_raw)[:200],
                 "action": "kept_for_retry",
             }
-        print("LISTING LIFECYCLE: Telegram delete failed", error_info)
+        print("LISTING LIFECYCLE: Telegram delete failed", {k: v for k, v in error_info.items() if k != "description"}, _mm_tg_log_summary(result))
     if all_ok:
         print("LISTING LIFECYCLE: Telegram cleanup complete", {
             "listing_id": listing_id, "message_ids": normalized_ids,
@@ -19351,7 +19450,7 @@ def mini_app_admin_restore_listing(listing_id):
         release_lock()
         return jsonify({"error":"channel_publish_failed"}), 503
     if not result or not result.get("ok"):
-        print("ADMIN RESTORE ERROR:", result)
+        print("ADMIN RESTORE ERROR:", _mm_tg_log_summary(result))
         release_lock()
         return jsonify({"error":"channel_publish_failed"}), 503
 
@@ -20027,7 +20126,7 @@ def mini_app_republish_listing(listing_id):
         _release_republish_lock()
         return jsonify({"error":"channel_publish_failed"}), 503
     if not result or not result.get("ok"):
-        print("MINI APP REPUBLISH ERROR:", result)
+        print("MINI APP REPUBLISH ERROR:", _mm_tg_log_summary(result))
         _release_republish_lock()
         return jsonify({"error":"channel_publish_failed"}), 503
 
@@ -22139,10 +22238,10 @@ def _remind_listings_due_soon(now_iso, reminder_cutoff_iso):
             })
             if isinstance(result, dict) and result.get("ok"):
                 sent_count += 1
-                print("LISTING LIFECYCLE: reminder sent", {"owner":owner_telegram_id,"days_left":days_left,"listing_ids":[x.get("id") for x in claimed_rows]})
+                print("LISTING LIFECYCLE: reminder sent", {"days_left":days_left,"listing_ids":[x.get("id") for x in claimed_rows]})
             else:
                 description = result.get("description", "unknown error") if isinstance(result, dict) else "no response"
-                print("LISTING LIFECYCLE: reminder failed", {"owner":owner_telegram_id,"days_left":days_left,"error":str(description)[:200]})
+                print("LISTING LIFECYCLE: reminder failed", {"days_left":days_left,"listing_ids":[x.get("id") for x in claimed_rows],"telegram":_mm_tg_log_summary(result)})
                 for row in claimed_rows:
                     supabase_request("PATCH", "listings",
                         params={"id":f"eq.{row.get('id')}", marker:f"eq.{now_iso}"},
@@ -23295,9 +23394,9 @@ else:
 
         "GET ME:",
 
-        api(
+        _mm_tg_log_summary(api(
             "getMe"
-        )
+        ))
     )
 
 
@@ -23377,7 +23476,7 @@ else:
 
     print(
         "SET MINI APP MENU BUTTON:",
-        api(
+        _mm_tg_log_summary(api(
             "setChatMenuButton",
             {
                 "menu_button": {
@@ -23386,7 +23485,7 @@ else:
                     "web_app": {"url": MINI_APP_URL},
                 }
             },
-        )
+        ))
     )
 
 
@@ -23417,7 +23516,7 @@ else:
 
         "SET WEBHOOK:",
 
-        api(
+        _mm_tg_log_summary(api(
 
             "setWebhook",
 
@@ -23425,7 +23524,7 @@ else:
                 "url": webhook_url,
                 "secret_token": WEBHOOK_SECRET,
             }
-        )
+        ))
     )
 
 
@@ -23433,9 +23532,9 @@ else:
 
         "WEBHOOK INFO:",
 
-        api(
+        _mm_tg_log_summary(api(
             "getWebhookInfo"
-        )
+        ))
     )
 
 
@@ -23446,12 +23545,7 @@ else:
         CHANNEL_USERNAME
     )
 
-    print(
-
-        "ADMIN CHAT ID:",
-
-        ADMIN_CHAT_ID
-    )
+    print("ADMIN CHAT CONFIGURED:", bool(ADMIN_CHAT_ID))
 
 
     print(
