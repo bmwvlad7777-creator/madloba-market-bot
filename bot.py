@@ -17514,14 +17514,31 @@ def _mm_marketplace_review_matches(data):
 
 # HYBRID-01: fail-closed screening of the immutable submission snapshot.
 # No publication side effects. The existing admin text/preview routes stay intact.
-def _mm_hybrid_screen(data):
+def _mm_moderation_trace(request_id, event, **fields):
+    # MOD-AUDIT-03: bounded diagnostic metadata only. No text, URLs, tokens,
+    # user identities or raw upstream responses; logging must not affect decisions.
+    try:
+        print("HYBRID_SCREEN " + json.dumps({"request_id": int(request_id) if request_id is not None else None,
+            "event": event, **fields}, ensure_ascii=True, separators=(",", ":"), allow_nan=False), flush=True)
+    except Exception:
+        pass
+
+
+def _mm_hybrid_screen(data, request_id=None):
+    def trace(event, **fields):
+        _mm_moderation_trace(request_id, event, **fields)
+
+    def finish(verdict, reason, **fields):
+        trace("screen_result", verdict=verdict, reason=reason, **fields)
+        return verdict
     key = os.environ.get("OPENAI_API_KEY", "").strip()
     if not key or not isinstance(data, dict):
-        return "unavailable"
+        return finish("unavailable", "missing_key" if not key else "invalid_snapshot")
     description = str(data.get("description") or "").strip()
     photos = data.get("photos", [])
     if not description or not isinstance(photos, list) or len(photos) > MAX_PHOTOS:
-        return "manual_review"
+        return finish("manual_review", "invalid_description_or_photos")
+    trace("screen_start", photos_expected=len(photos))
     def check(value):
         response = requests.post(
             "https://api.openai.com/v1/moderations",
@@ -17537,45 +17554,59 @@ def _mm_hybrid_screen(data):
         categories = result.get("categories")
         if type(result.get("flagged")) is not bool or not isinstance(categories, dict) or not categories or any(type(v) is not bool for v in categories.values()):
             raise ValueError("invalid moderation response")
-        return not result["flagged"] and not any(categories.values())
+        passed = not result["flagged"] and not any(categories.values())
+        # Fixed category names only, including known categories even when false.
+        known = ("harassment", "harassment/threatening", "hate", "hate/threatening",
+                 "illicit", "illicit/violent", "self-harm", "self-harm/instructions",
+                 "self-harm/intent", "sexual", "sexual/minors", "violence", "violence/graphic")
+        try:
+            raw_scores = result.get("category_scores")
+            scores = {k: round(raw_scores[k], 6) for k in known
+                      if isinstance(raw_scores, dict) and type(raw_scores.get(k)) in (int, float)
+                      and 0 <= raw_scores[k] <= 1}
+            trace("openai_check", stage=stage, photo=photo_index, http=response.status_code,
+                  flagged=result["flagged"], categories_flagged=[k for k in known if categories.get(k) is True],
+                  scores=scores, passed=passed)
+        except Exception:
+            pass
+        return passed
     stage = "general_text"
     photo_index = 0
     try:
         if not check(build_listing(data)):
-            print("HYBRID_POLICY general_text_review", flush=True)
-            return "manual_review"
+            return finish("manual_review", "openai_text_flagged")
         stage = "marketplace_text"
         if not _mm_marketplace_policy(data):
-            print("HYBRID_POLICY marketplace_text_review", flush=True)
-            return "manual_review"
-        print("HYBRID_POLICY text_pass photos_expected", len(photos), flush=True)
+            trace("marketplace_check", passed=False)
+            return finish("manual_review", "marketplace_text_flagged")
+        trace("marketplace_check", passed=True)
         for photo_index, ref in enumerate(photos, 1):
             stage = "photo_download"
             if not isinstance(ref, str) or not ref.strip():
-                return "manual_review"
+                return finish("manual_review", "invalid_photo_reference", photo=photo_index)
             if _storage_object_from_url(ref):
                 parsed = urllib.parse.urlparse(ref)
                 origin = urllib.parse.urlparse(SUPABASE_URL or "")
                 if parsed.scheme != "https" or not origin.hostname or parsed.hostname != origin.hostname or parsed.username is not None or parsed.password is not None or parsed.port not in (None, 443):
-                    return "manual_review"
+                    return finish("manual_review", "invalid_storage_origin", photo=photo_index)
                 url, download_headers = _storage_authenticated_request(ref)
             else:
                 download_headers = {}
                 if not re.fullmatch(r"[A-Za-z0-9_-]+", ref):
-                    return "manual_review"
+                    return finish("manual_review", "invalid_telegram_reference", photo=photo_index)
                 info = api("getFile", {"file_id": ref})
                 path = (info.get("result") or {}).get("file_path") if isinstance(info, dict) and info.get("ok") else None
                 if not isinstance(path, str) or not re.fullmatch(r"[A-Za-z0-9_./-]+", path) or path.startswith("/") or ".." in path.split("/"):
-                    return "unavailable"
+                    return finish("unavailable", "telegram_file_unavailable", photo=photo_index)
                 url = f"https://api.telegram.org/file/bot{BOT_TOKEN}/{path}"
             with HTTP_SESSION.get(url, headers=download_headers, timeout=(5, 15), allow_redirects=False, stream=True) as response:
                 if response.status_code != 200:
-                    return "unavailable"
+                    return finish("unavailable", "photo_download_failed", photo=photo_index, http=response.status_code)
                 content = bytearray()
                 for chunk in response.iter_content(65536):
                     content.extend(chunk)
                     if len(content) > 5 * 1024 * 1024:
-                        return "manual_review"
+                        return finish("manual_review", "photo_too_large", photo=photo_index)
             if content.startswith(b"\xff\xd8\xff"):
                 mime = "image/jpeg"
             elif content.startswith(b"\x89PNG\r\n\x1a\n"):
@@ -17583,16 +17614,13 @@ def _mm_hybrid_screen(data):
             elif content[:4] == b"RIFF" and content[8:12] == b"WEBP":
                 mime = "image/webp"
             else:
-                return "manual_review"
+                return finish("manual_review", "invalid_photo_format", photo=photo_index)
             encoded = base64.b64encode(content).decode("ascii")
             image_url = f"data:{mime};base64,{encoded}"
             stage = "general_photo"
             if not check([{"type": "image_url", "image_url": {"url": image_url}}]):
-                print("HYBRID_POLICY general_photo_review", photo_index, flush=True)
-                return "manual_review"
-            print("HYBRID_POLICY photo_pass", photo_index, flush=True)
-        print("HYBRID_POLICY all_pass photos_checked", len(photos), flush=True)
-        return "not_flagged"
+                return finish("manual_review", "openai_photo_flagged", photo=photo_index)
+        return finish("not_flagged", "all_checks_passed", photos_checked=len(photos))
     except requests.HTTPError as exc:
         upstream = exc.response
         status = upstream.status_code if upstream is not None else None
@@ -17604,11 +17632,9 @@ def _mm_hybrid_screen(data):
                     code = candidate
             except (ValueError, TypeError, AttributeError):
                 pass
-        print("HYBRID_SCREEN unavailable", "stage=" + stage, "photo=" + str(photo_index), "http=" + str(status), "code=" + code, flush=True)
-        return "unavailable"
+        return finish("unavailable", "upstream_http_error", stage=stage, photo=photo_index, http=status, code=code)
     except Exception as exc:
-        print("HYBRID_SCREEN unavailable", "stage=" + stage, "photo=" + str(photo_index), type(exc).__name__, flush=True)
-        return "unavailable"
+        return finish("unavailable", "screen_exception", stage=stage, photo=photo_index, error_type=type(exc).__name__)
 
 
 def _mm_effective_moderation_mode(row):
@@ -17631,29 +17657,34 @@ def _mm_hybrid_worker(request_id):
         key = _runtime_key("moderation", request_id)
         with _MM_HYBRID_DECISION_LOCK:
             if not _mm_hybrid_enabled():
+                _mm_moderation_trace(request_id, "decision", action="no_auto_publish", reason="screening_disabled_or_settings_unavailable")
                 return
             found, item, ok = runtime_state_load(key)
             if not ok or not found or not isinstance(item, dict) or item.get("status", "pending") != "pending" or item.get("_telegram_publish_state") or item.get("_telegram_publish_result"):
+                _mm_moderation_trace(request_id, "decision", action="no_auto_publish", reason="initial_snapshot_unavailable_or_ineligible")
                 return
             snapshot = json.loads(json.dumps(item.get("data"), ensure_ascii=False))
             author = item.get("user_chat_id")
-        verdict = _mm_hybrid_screen(snapshot)
-        print("HYBRID_SCREEN", request_id, verdict, flush=True)
+        verdict = _mm_hybrid_screen(snapshot, request_id)
         if verdict != "not_flagged":
+            _mm_moderation_trace(request_id, "decision", action="no_auto_publish", reason=verdict)
             return
         with _MM_HYBRID_DECISION_LOCK:
             # Re-read policy and durable snapshot immediately before publishing.
             # An administrator's edit/reject/approval during screening wins.
             if not _mm_hybrid_enabled(automatic_only=True):
-                print("HYBRID_POLICY awaiting_manual_approval", request_id, flush=True)
+                _mm_moderation_trace(request_id, "decision", action="no_auto_publish", reason="automatic_mode_not_enabled")
                 return
             found, current, ok = runtime_state_load(key)
             if not ok or not found or not isinstance(current, dict) or current.get("status", "pending") != "pending" or current.get("user_chat_id") != author or current.get("data") != snapshot or current.get("_telegram_publish_state") or current.get("_telegram_publish_result"):
+                _mm_moderation_trace(request_id, "decision", action="no_auto_publish", reason="snapshot_changed_or_ineligible")
                 return
             moderation_requests[request_id] = current
+            _mm_moderation_trace(request_id, "decision", action="attempt_auto_publish", reason="all_checks_passed")
             moderate_publish(request_id, int(ADMIN_CHAT_ID), None, expected_snapshot=snapshot)
+            _mm_moderation_trace(request_id, "publish_call_returned")
     except Exception as exc:
-        print("HYBRID_WORKER", request_id, type(exc).__name__, flush=True)
+        _mm_moderation_trace(request_id, "worker_exception", error_type=type(exc).__name__)
     finally:
         _MM_HYBRID_SLOTS.release()
 
@@ -17662,12 +17693,13 @@ def _mm_schedule_hybrid(request_id):
     # Bounded background work; on overload or restart the durable manual queue
     # remains authoritative. Never retry an ambiguous Telegram send.
     if not _MM_HYBRID_SLOTS.acquire(blocking=False):
-        print("HYBRID_QUEUE_FULL", request_id, flush=True)
+        _mm_moderation_trace(request_id, "decision", action="no_auto_publish", reason="queue_full")
         return
     try:
         threading.Thread(target=_mm_hybrid_worker, args=(int(request_id),), daemon=True).start()
     except Exception:
         _MM_HYBRID_SLOTS.release()
+        _mm_moderation_trace(request_id, "decision", action="no_auto_publish", reason="thread_start_failed")
 
 
 # Stage 3: advisory text screening; never changes publication status.
