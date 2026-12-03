@@ -1331,6 +1331,7 @@ def _strip_public_listing_fields(item):
         "channel_cleanup_manual_reason",
         "channel_cleanup_manual_marked_at",
         "legacy_id",
+        "republish_under_review",
     ):
         item.pop(key, None)
     return item
@@ -1351,6 +1352,9 @@ def _row_to_listing(row):
     item = dict(metadata)
     # Internal migration identifier is stored for compatibility, but is not part of the public API.
     item.pop("legacy_id", None)
+    item["republish_under_review"] = bool(item.pop("_mm_republish_review_id", None))
+    for internal_key in ("_mm_republish_checked", "_mm_republish_completed_request_id", "_mm_republish_rejected_request_id", "_republish_listing_id"):
+        item.pop(internal_key, None)
     item["id"] = row.get("id", item.get("id"))
     # The normalized database title is the canonical generated product/property name.
     # Keep it available to catalog cards even when older metadata has no separate title.
@@ -1865,6 +1869,7 @@ def save_listing_to_supabase(data, publish_result, user_chat_id=None):
         if metadata["telegram_username"] else ""
     )
     metadata["legacy_id"] = data.get("id")
+    metadata["_mm_republish_checked"] = True
     # address/district remains the exact street or landmark; district_key is a separate stable filter key.
     metadata["district_key"] = str(data.get("district_key") or "").strip().lower() or None
 
@@ -5826,14 +5831,118 @@ def _mm_moderation_serialized(fn):
 _MODERATION_PUBLISH_LOCKS = [threading.Lock() for _ in range(128)]
 
 
-def moderate_publish(request_id, admin_user_id, callback_id):
+def _mm_republish_needs_review(row):
+    metadata = row.get("metadata")
+    return not isinstance(metadata, dict) or metadata.get("_mm_republish_checked") is not True
+
+
+def _mm_republish_pending(row):
+    metadata = row.get("metadata")
+    return (str(row.get("status") or "").lower() == "pending" and
+            isinstance(metadata, dict) and bool(metadata.get("_mm_republish_review_id")))
+
+
+def _mm_queue_existing_listing(row, data, telegram_id, lock_time, actor_type, actor_id):
+    """Move the existing row and its immutable review snapshot in one DB transaction."""
+    global next_moderation_id
+    listing_id = int(row["id"])
+    snapshot = dict(data)
+    snapshot["_republish_listing_id"] = listing_id
+    snapshot["_telegram_id"] = int(telegram_id)
+    # The original row is authoritative, never a client-supplied ID.
+    result = supabase_request("POST", "rpc/mm_queue_republish", payload={
+        "p_listing_id": listing_id, "p_user_id": int(row["user_id"]),
+        "p_telegram_id": int(telegram_id), "p_lock_at": lock_time,
+        "p_submission_key": str(uuid.uuid4()), "p_listing_data": snapshot,
+    })
+    if not isinstance(result, dict) or result.get("ok") is not True or not result.get("request_id"):
+        return None
+    request_id = int(result["request_id"])
+    with _MM_MODERATION_SUBMIT_LOCK:
+        next_moderation_id = max(next_moderation_id, request_id + 1)
+    _media_visibility_invalidate()
+    _record_listing_status_change(listing_id, "archived", "pending", "republish_review_requested", actor_type, actor_id)
+    _mm_schedule_hybrid(request_id)
+    return {"ok": True, "status": "pending", "request_id": request_id, "listing_id": listing_id}
+
+
+def _mm_republish_review_row(data, request_id, telegram_id):
+    """Verify the queue is still attached to the correct, unchanged existing row."""
+    try:
+        listing_id = int(data["_republish_listing_id"])
+        user_id = _supabase_user_id(telegram_id)
+        if not user_id:
+            return None
+        rows = supabase_request("GET", "listings", params={
+            "select": "id,user_id,status,metadata,channel_message_id,channel_url",
+            "id": f"eq.{listing_id}", "user_id": f"eq.{user_id}", "limit": "1",
+        })
+        if not isinstance(rows, list) or len(rows) != 1:
+            return None
+        row = rows[0]
+        metadata = row.get("metadata") or {}
+        if not isinstance(metadata, dict):
+            return None
+        if row.get("status") == "pending" and metadata.get("_mm_republish_review_id") == int(request_id):
+            return row
+        if row.get("status") == "published" and metadata.get("_mm_republish_completed_request_id") == int(request_id):
+            return row
+    except (ValueError, TypeError, KeyError):
+        pass
+    return None
+
+
+def _mm_finalize_existing_listing(data, result, request_id, row):
+    """Register the confirmed Telegram post against the original ID, never INSERT a listing."""
+    messages = result.get("result") if isinstance(result, dict) else None
+    messages = messages if isinstance(messages, list) else [messages]
+    if not messages or not isinstance(messages[0], dict) or not messages[0].get("message_id"):
+        return None
+    message_id = int(messages[0]["message_id"])
+    metadata = dict(data)
+    for key in ("_republish_listing_id", "_telegram_id", "_mm_republish_review_id", "_mm_republish_rejected_request_id", "_mm_republish_completed_request_id"):
+        metadata.pop(key, None)
+    # Keep any unresolved historical Telegram references alongside the new album IDs.
+    previous = row.get("metadata") or {}
+    ids = [m.get("message_id") for m in messages if isinstance(m, dict)]
+    if row.get("status") == "pending" and (row.get("channel_message_id") or row.get("channel_url")):
+        ids.extend(previous.get("channel_message_ids") or [])
+        ids.append(row.get("channel_message_id"))
+    metadata["channel_message_ids"] = list(dict.fromkeys(int(x) for x in ids if str(x).isdigit()))
+    channel_url = f"https://t.me/{CHANNEL_USERNAME[1:]}/{message_id}" if CHANNEL_USERNAME.startswith("@") else ""
+    payload = {"title": listing_title(data), "description": str(data.get("description") or ""),
+               "price": _price_number(data.get("price")), "currency": data.get("currency") or "USD",
+               "phone": data.get("contact") or "", "address": data.get("district") or "",
+               "status": "published", "channel_message_id": message_id,
+               "channel_url": channel_url, "metadata": metadata}
+    photos = [{"photo_url": str(photo), "sort_order": index}
+              for index, photo in enumerate(data.get("photos", [])) if photo]
+    saved = supabase_request("POST", "rpc/mm_finalize_republish", payload={
+        "p_listing_id": int(row["id"]), "p_request_id": int(request_id),
+        "p_user_id": int(row["user_id"]), "p_message_id": message_id,
+        "p_listing": payload, "p_photos": photos,
+    })
+    if not isinstance(saved, dict) or not isinstance(saved.get("row"), dict) or saved["row"].get("id") != row["id"] or not isinstance(saved.get("photos"), list):
+        return None
+    _media_visibility_invalidate()
+    if saved.get("created") is True:
+        _record_listing_status_change(row["id"], "pending", "published", "republish_after_moderation", "system")
+    item = _row_to_listing({**saved["row"], "listing_photos": saved["photos"]})
+    if not load_supabase_published_listings():
+        # The existing row is hidden from the catalog while pending; never duplicate it locally.
+        published_listings[:] = [x for x in published_listings if str(x.get("id")) != str(row["id"])]
+        published_listings.insert(0, item)
+    return item
+
+
+def moderate_publish(request_id, admin_user_id, callback_id, expected_snapshot=None):
     lock_index = int(hashlib.sha256(str(request_id).encode("utf-8")).hexdigest()[:8], 16) % len(_MODERATION_PUBLISH_LOCKS)
     lock = _MODERATION_PUBLISH_LOCKS[lock_index]
     if not lock.acquire(blocking=False):
         _moderation_callback_answer(callback_id, "⏳ Эта заявка уже обрабатывается.", True)
         return
     try:
-        return _moderate_publish_locked(request_id, admin_user_id, callback_id)
+        return _moderate_publish_locked(request_id, admin_user_id, callback_id, expected_snapshot)
     finally:
         lock.release()
 
@@ -5841,7 +5950,8 @@ def moderate_publish(request_id, admin_user_id, callback_id):
 def _moderate_publish_locked(
     request_id,
     admin_user_id,
-    callback_id
+    callback_id,
+    expected_snapshot=None
 ):
 
     # Проверяем, что кнопку нажал именно
@@ -5904,6 +6014,24 @@ def _moderate_publish_locked(
         _moderation_callback_answer(callback_id, "Заявка не содержит сохранённых данных. Откройте её заново.", True)
         return
 
+    republish_row = None
+    if data.get("_republish_listing_id") is not None:
+        found, durable, ok = runtime_state_load(_runtime_key("moderation", request_id))
+        if ok and found and isinstance(durable, dict) and durable.get("status", "pending") == "pending":
+            if durable.get("user_chat_id") != user_chat_id or not isinstance(durable.get("data"), dict) or durable["data"].get("_republish_listing_id") != data.get("_republish_listing_id"):
+                return
+            if expected_snapshot is not None and durable["data"] != expected_snapshot:
+                return
+            item = durable
+            data = durable["data"]
+            moderation_requests[request_id] = item
+        elif not ok or not isinstance(item.get("_telegram_publish_result"), dict):
+            _moderation_callback_answer(callback_id, "Заявка недоступна или уже обработана.", True)
+            return
+        republish_row = _mm_republish_review_row(data, request_id, user_chat_id)
+        if not republish_row or (republish_row.get("status") == "published" and not isinstance(item.get("_telegram_publish_result"), dict)):
+            _moderation_callback_answer(callback_id, "Повторная публикация больше недоступна.", True)
+            return
     validation_error = validate_structured_listing_data(data)
     if validation_error:
         _moderation_callback_answer(callback_id, "Нельзя опубликовать: проверьте характеристики объявления.", True)
@@ -6041,11 +6169,9 @@ def _moderate_publish_locked(
         return
 
     # Сохраняем объявление в каталоге ДО очистки states.
-    registered_item = register_published_listing(
-        data,
-        result,
-        user_chat_id=user_chat_id
-    )
+    registered_item = (_mm_finalize_existing_listing(data, result, request_id, republish_row)
+                       if republish_row is not None else
+                       register_published_listing(data, result, user_chat_id=user_chat_id))
     if not registered_item:
         error_detail = LAST_SUPABASE_ERROR or "Unknown Supabase error"
         print("MODERATION: Telegram post exists, but Supabase save failed; request retained", request_id, error_detail)
@@ -6166,6 +6292,23 @@ def moderate_reject(
     # remain untouched. If this was still the active submitted draft, restore
     # its snapshot so the user can edit and resubmit it.
     rejected_data = item.get("data")
+    if isinstance(rejected_data, dict) and rejected_data.get("_republish_listing_id") is not None:
+        user_id = _supabase_user_id(user_chat_id)
+        rejected = supabase_request("POST", "rpc/mm_reject_republish", payload={
+            "p_listing_id": int(rejected_data["_republish_listing_id"]),
+            "p_request_id": int(request_id), "p_user_id": user_id,
+        }) if user_id else False
+        if rejected is not True:
+            _moderation_callback_answer(callback_id, "Не удалось безопасно отклонить заявку.", True)
+            return
+        moderation_requests.pop(request_id, None)
+        moderator_sessions.pop(int(admin_user_id), None)
+        _media_visibility_invalidate()
+        _record_listing_status_change(rejected_data["_republish_listing_id"], "pending", "archived", "republish_review_rejected", "admin", admin_user_id)
+        send(user_chat_id, "<b>❌ Повторная публикация отклонена.</b>\n\nОбъявление осталось в архиве. Вы можете исправить его и отправить на проверку снова.")
+        _moderation_callback_answer(callback_id, "🔴 Объявление отклонено.")
+        refresh_admin_moderation_queue(0)
+        return
     moderation_requests.pop(request_id, None)
     runtime_state_delete(_runtime_key("moderation", request_id))
     moderator_sessions.pop(int(admin_user_id), None)
@@ -13911,7 +14054,7 @@ async function load(reset=true){mmFooterRefresh();mmSearchButton();if(reset){mmR
 function statusText(status){const map={published:'published',pending:'pending',rejected:'rejected',draft:'draft',archived:'archived'};return t(map[String(status||'').toLowerCase()]||'no_listing')}
 function mineIcon(name){const paths={"open":"<circle cx=\"11\" cy=\"11\" r=\"7\"/><path d=\"m20 20-4-4\"/>","edit":"<path d=\"M12 20h9\"/><path d=\"M16.5 3.5a2.12 2.12 0 0 1 3 3L9 17l-4 1 1-4Z\"/>","renew":"<path d=\"M20 11a8 8 0 1 0-2.4 5.7\"/><path d=\"M20 4v7h-7\"/>","hide":"<rect x=\"5\" y=\"4\" width=\"14\" height=\"16\" rx=\"2\"/><path d=\"M10 8v8M14 8v8\"/>","republish":"<path d=\"M4 11.5 12 5l8 6.5V20H4Z\"/><path d=\"M9 20v-6h6v6\"/>","delete":"<path d=\"M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 10v6M14 10v6\"/>"};return `<svg class="mine-icon" style="position:relative;top:2px;flex-shrink:0" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name]||""}</svg>`}
 function mmSoldWords(x){const k=String(x?.type_key||'');const i=({sell:0,rent:1,buy:2,seek:3,offer:4,give:5})[k]??3;const l=({ru:['Продано','Сдано','Куплено','Поиск завершён','Завершено','Отдано','Отметить: ','Завершить объявление? Оно исчезнет из каталога.','Объявление завершено','Не удалось завершить объявление'],en:['Sold','Rented','Purchased','Search completed','Completed','Given away','Mark as: ','Complete this listing? It will disappear from the catalog.','Listing completed','Unable to complete listing'],ka:['გაყიდულია','გაქირავებულია','შეძენილია','ძიება დასრულებულია','დასრულებულია','გაჩუქებულია','მონიშვნა: ','დასრულდეს განცხადება? ის კატალოგიდან გაქრება.','განცხადება დასრულებულია','განცხადების დასრულება ვერ მოხერხდა'],uk:['Продано','Здано','Куплено','Пошук завершено','Завершено','Віддано','Позначити: ','Завершити оголошення? Воно зникне з каталогу.','Оголошення завершено','Не вдалося завершити оголошення']})[state.lang]||[];return {status:l[i]||'Completed',action:(l[6]||'Mark as: ')+(l[i]||'Completed'),confirm:l[7],ok:l[8],fail:l[9]}}
-function mineCard(x){const labels=({ru:['Действия','Активно до','Админ-панель'],en:['Actions','Active until','Admin panel'],ka:['მოქმედებები','აქტიურია','ადმინისტრირების პანელი'],uk:['Дії','Активне до','Адмін-панель']})[state.lang]||['Actions','Active until','Admin panel'];const photo=(x.photos||[])[0];const st=String(x.status||'').toLowerCase();const expired=!!x.expires_at&&Date.parse(x.expires_at)<=Date.now();const inGrace=expired&&Date.parse(x.expires_at)>Date.now()-2*86400000;const open=st==='published'||(st==='archived'&&inGrace)?`<button class="mine-action primary" data-action="open">${mineIcon('open')}<span style=\"margin-left:10px;display:inline-block\">${t('open')}</span></button>`:'';const edit=`<button class="mine-action" data-action="edit">${mineIcon('edit')}<span style=\"margin-left:10px;display:inline-block\">${t('edit')}</span></button>`;const hide=st==='published'?`<button class="mine-action warn" data-action="unpublish">${mineIcon('hide')}<span style=\"margin-left:10px;display:inline-block\">${t('hide')}</span></button>`:'';const renew=st==='published'?`<button class="mine-action primary" data-action="renew">${mineIcon('renew')}<span style=\"margin-left:10px;display:inline-block\">${t('renew_10_days')}</span></button>`:'';const republish=st==='archived'&&(inGrace||!expired)?`<button class="mine-action primary" data-action="republish">${inGrace?`${mineIcon('renew')}<span style=\"margin-left:10px;display:inline-block\">${t('renew_10_days')}</span>`:`${mineIcon('republish')}<span style=\"margin-left:10px;display:inline-block\">${t('republish')}</span>`}</button>`:'';const del=`<button class="mine-action danger" data-action="delete">${mineIcon('delete')}<span style=\"margin-left:10px;display:inline-block\">${t('delete')}</span></button>`;const expiryLabel=state.lang==='en'?'Expires: ':state.lang==='ka'?'ვადა იწურება: ':state.lang==='uk'?'Закінчується: ':'Истекает: ';const expiryDate=x.expires_at?new Date(x.expires_at).toLocaleDateString(state.lang==='en'?'en-GB':state.lang==='ka'?'ka-GE':state.lang==='uk'?'uk-UA':'ru-RU',{day:'2-digit',month:'2-digit',year:'numeric'}):'';const expiryTs=x.expires_at?Date.parse(x.expires_at):NaN;const daysLeft=Number.isFinite(expiryTs)?Math.ceil((expiryTs-Date.now())/86400000):null;const daysPast=Number.isFinite(expiryTs)?Math.max(0,Math.ceil((Date.now()-expiryTs)/86400000)):null;const countdown=st==='published'&&daysLeft!==null?(state.lang==='en'?(daysLeft>0?` · ${daysLeft} day(s) left`:' · expires today'):state.lang==='ka'?(daysLeft>0?` · დარჩა ${daysLeft} დღე`:' · დღეს იწურება'):state.lang==='uk'?(daysLeft>0?` · залишилось ${daysLeft} дн.`:' · спливає сьогодні'):(daysLeft>0?` · осталось ${daysLeft} дн.`:' · истекает сегодня')):st==='archived'&&daysPast!==null&&daysPast<=2?(state.lang==='en'?` · ${Math.max(0,2-daysPast)} day(s) until deletion`:state.lang==='ka'?` · წაშლამდე ${Math.max(0,2-daysPast)} დღე` :state.lang==='uk'?` · до видалення ${Math.max(0,2-daysPast)} дн.`:` · до удаления ${Math.max(0,2-daysPast)} дн.`):'';const expiry=st==='sold'?'':expiryDate?`<div class="mine-expiry ${st==='archived'?'missing':''}">${st==='published'?labels[1]+' ': (state.lang==='en'?'Expired: ':state.lang==='ka'?'ვადა გავიდა: ':state.lang==='uk'?'Термін минув: ':'Срок истёк: ')}${esc(expiryDate)}${esc(countdown||'')}</div>`:(st==='published'?`<div class="mine-expiry missing">${state.lang==='en'?'Expiry date not set':state.lang==='ka'?'ვადის თარიღი მითითებული არ არის':state.lang==='uk'?'Дату завершення не вказано':'Дата окончания не указана'}</div>`:'');return `<div class="mine-card" data-id="${esc(x.id)}"><div class="mine-row"><div class="mine-thumb">${photo&&(st==='sold'||st==='published'||(st==='archived'&&inGrace))?`<img ${expired||st==='archived'||st==='sold'?`src="data:," data-owner-photo="${esc(x.id)}"`:`src="data:," data-mine-photo="${esc(x.id)}"`} loading="lazy">`:premiumCardEmpty()}</div><div class="mine-info"><div class="mm-mine-category">${esc(premiumCardCategory(x))}</div><div class="mine-title">${esc(mmTitleUnits(cardText(x).title||t('no_listing')))}</div>${x.price?`<div class="mine-price">${money(x.price,x.currency)}${rentSuffix(rentPeriod(x))}</div>`:''}<span class="status" data-status="${esc(st)}">${esc(st==='sold'?mmSoldWords(x).status:statusText(x.status))}</span></div><details class="mm-mine-menu"><summary aria-label="${esc(labels[0])}">⋮</summary><div class="mm-mine-menu-body">${st==='published'?`<button class="mine-action" data-action="sold" style="color:#16804c">✓ ${esc(mmSoldWords(x).action)}</button>`:''}${hide}${del}</div></details></div>${expiry}${st==='published'&&daysLeft!==null?`<div class="mm-mine-progress" role="progressbar" aria-label="${esc(labels[1])}" aria-valuemin="0" aria-valuemax="10" aria-valuenow="${Math.max(0,Math.min(10,daysLeft))}"><i style="width:${Math.max(0,Math.min(100,(expiryTs-Date.now())/8640000))}%"></i></div>`:''}<div class="mine-actions">${open}${st==='sold'?'':edit}${renew}${republish}</div><div data-seller-stats>${mmStatsMarkup()}</div></div>`}
+function mineCard(x){const labels=({ru:['Действия','Активно до','Админ-панель'],en:['Actions','Active until','Admin panel'],ka:['მოქმედებები','აქტიურია','ადმინისტრირების პანელი'],uk:['Дії','Активне до','Адмін-панель']})[state.lang]||['Actions','Active until','Admin panel'];const photo=(x.photos||[])[0];const st=String(x.status||'').toLowerCase();const expired=!!x.expires_at&&Date.parse(x.expires_at)<=Date.now();const inGrace=expired&&Date.parse(x.expires_at)>Date.now()-2*86400000;const open=st==='published'||(st==='archived'&&inGrace)?`<button class="mine-action primary" data-action="open">${mineIcon('open')}<span style=\"margin-left:10px;display:inline-block\">${t('open')}</span></button>`:'';const edit=x.republish_under_review?'':`<button class="mine-action" data-action="edit">${mineIcon('edit')}<span style=\"margin-left:10px;display:inline-block\">${t('edit')}</span></button>`;const hide=st==='published'?`<button class="mine-action warn" data-action="unpublish">${mineIcon('hide')}<span style=\"margin-left:10px;display:inline-block\">${t('hide')}</span></button>`:'';const renew=st==='published'?`<button class="mine-action primary" data-action="renew">${mineIcon('renew')}<span style=\"margin-left:10px;display:inline-block\">${t('renew_10_days')}</span></button>`:'';const republish=st==='archived'&&(inGrace||!expired)?`<button class="mine-action primary" data-action="republish">${inGrace?`${mineIcon('renew')}<span style=\"margin-left:10px;display:inline-block\">${t('renew_10_days')}</span>`:`${mineIcon('republish')}<span style=\"margin-left:10px;display:inline-block\">${t('republish')}</span>`}</button>`:'';const del=x.republish_under_review?'':`<button class="mine-action danger" data-action="delete">${mineIcon('delete')}<span style=\"margin-left:10px;display:inline-block\">${t('delete')}</span></button>`;const expiryLabel=state.lang==='en'?'Expires: ':state.lang==='ka'?'ვადა იწურება: ':state.lang==='uk'?'Закінчується: ':'Истекает: ';const expiryDate=x.expires_at?new Date(x.expires_at).toLocaleDateString(state.lang==='en'?'en-GB':state.lang==='ka'?'ka-GE':state.lang==='uk'?'uk-UA':'ru-RU',{day:'2-digit',month:'2-digit',year:'numeric'}):'';const expiryTs=x.expires_at?Date.parse(x.expires_at):NaN;const daysLeft=Number.isFinite(expiryTs)?Math.ceil((expiryTs-Date.now())/86400000):null;const daysPast=Number.isFinite(expiryTs)?Math.max(0,Math.ceil((Date.now()-expiryTs)/86400000)):null;const countdown=st==='published'&&daysLeft!==null?(state.lang==='en'?(daysLeft>0?` · ${daysLeft} day(s) left`:' · expires today'):state.lang==='ka'?(daysLeft>0?` · დარჩა ${daysLeft} დღე`:' · დღეს იწურება'):state.lang==='uk'?(daysLeft>0?` · залишилось ${daysLeft} дн.`:' · спливає сьогодні'):(daysLeft>0?` · осталось ${daysLeft} дн.`:' · истекает сегодня')):st==='archived'&&daysPast!==null&&daysPast<=2?(state.lang==='en'?` · ${Math.max(0,2-daysPast)} day(s) until deletion`:state.lang==='ka'?` · წაშლამდე ${Math.max(0,2-daysPast)} დღე` :state.lang==='uk'?` · до видалення ${Math.max(0,2-daysPast)} дн.`:` · до удаления ${Math.max(0,2-daysPast)} дн.`):'';const expiry=st==='sold'?'':expiryDate?`<div class="mine-expiry ${st==='archived'?'missing':''}">${st==='published'?labels[1]+' ': (state.lang==='en'?'Expired: ':state.lang==='ka'?'ვადა გავიდა: ':state.lang==='uk'?'Термін минув: ':'Срок истёк: ')}${esc(expiryDate)}${esc(countdown||'')}</div>`:(st==='published'?`<div class="mine-expiry missing">${state.lang==='en'?'Expiry date not set':state.lang==='ka'?'ვადის თარიღი მითითებული არ არის':state.lang==='uk'?'Дату завершення не вказано':'Дата окончания не указана'}</div>`:'');return `<div class="mine-card" data-id="${esc(x.id)}"><div class="mine-row"><div class="mine-thumb">${photo&&(st==='sold'||st==='published'||(st==='archived'&&inGrace))?`<img ${expired||st==='archived'||st==='sold'?`src="data:," data-owner-photo="${esc(x.id)}"`:`src="data:," data-mine-photo="${esc(x.id)}"`} loading="lazy">`:premiumCardEmpty()}</div><div class="mine-info"><div class="mm-mine-category">${esc(premiumCardCategory(x))}</div><div class="mine-title">${esc(mmTitleUnits(cardText(x).title||t('no_listing')))}</div>${x.price?`<div class="mine-price">${money(x.price,x.currency)}${rentSuffix(rentPeriod(x))}</div>`:''}<span class="status" data-status="${esc(st)}">${esc(st==='sold'?mmSoldWords(x).status:statusText(x.status))}</span></div>${x.republish_under_review?'':`<details class="mm-mine-menu"><summary aria-label="${esc(labels[0])}">⋮</summary><div class="mm-mine-menu-body">${st==='published'?`<button class="mine-action" data-action="sold" style="color:#16804c">✓ ${esc(mmSoldWords(x).action)}</button>`:''}${hide}${del}</div></details>`}</div>${expiry}${st==='published'&&daysLeft!==null?`<div class="mm-mine-progress" role="progressbar" aria-label="${esc(labels[1])}" aria-valuemin="0" aria-valuemax="10" aria-valuenow="${Math.max(0,Math.min(10,daysLeft))}"><i style="width:${Math.max(0,Math.min(100,(expiryTs-Date.now())/8640000))}%"></i></div>`:''}<div class="mine-actions">${open}${st==='sold'?'':edit}${renew}${republish}</div><div data-seller-stats>${mmStatsMarkup()}</div></div>`}
 let minePhotoSession=0;let minePhotoControllers=[];let minePhotoActive=false;
 function pauseMineThumbnails(){minePhotoSession++;minePhotoActive=false;minePhotoControllers.forEach(c=>c.abort());minePhotoControllers=[];}
 function resumeMineThumbnails(){
@@ -13946,8 +14089,9 @@ async function loadMine(){const seq=++mineRequestSeq;setActiveNav('mine');showVi
 async function openEdit(id){try{const r=await apiFetch('/api/my-listing/'+encodeURIComponent(id));if(!r.ok)throw 0;const x=await r.json();const districtChoices=(String(x.city_slug||'batumi').toLowerCase()==='tbilisi'?[['vake','Ваке'],['saburtalo','Сабуртало'],['vera','Вера'],['mtatsminda','Мтацминда'],['didube','Дидубе'],['gldani','Глдани'],['isani','Исани'],['samgori','Самгори'],['dighomi','Дигоми']]:[['old_batumi','Старый Батуми'],['new_boulevard','Новый Бульвар'],['khimshiashvili','Химшиашвили'],['bagrationi','Багратиони'],['angisa','Ангиса'],['airport','Аэропорт'],['gonio','Гонио'],['kvariati','Квариати'],['makhinjauri','Махинджаури']]);showView('mineView');if(String(x.status||'').toLowerCase()==='published'){$('mineList').innerHTML=`<div class="edit-panel"><div class="edit-title">✏️ Редактирование объявления</div><p style="font-size:14px;color:#657184;margin:8px 0 16px">Цена и телефон обновляются сразу. Изменённое описание отправляется на проверку; до одобрения покупатели видят прежний текст. Фотографии — через поддержку.</p><div class="edit-field"><label>${t('price')}</label><input id="editPrice" style="font-size:16px" inputmode="decimal" value="${esc(String(x.price??'').replace(/\.0+$/,'').replace(/\B(?=(\d{3})+(?!\d))/g,' '))}"></div>${isRental(x)?rentSelect('editRentPeriod',rentPeriod(x),!!rentPeriod(x)):''}<div class="edit-field"><label>${t('currency')}</label><select id="editCurrency" style="font-size:16px"><option value="USD" ${String(x.currency).toUpperCase()==='USD'?'selected':''}>USD ($)</option><option value="GEL" ${String(x.currency).toUpperCase()==='GEL'?'selected':''}>GEL (₾)</option></select></div><div class="edit-field"><label>Телефон (необязательно)</label><input id="editPhone" style="font-size:16px" inputmode="tel" autocomplete="tel" placeholder="+995 5XX XX XX XX" value="${esc(x.phone||'')}"></div><div class="edit-field"><label>Описание · после проверки</label><textarea id="editProposedDescription" style="font-size:16px;min-height:110px">${esc(x.description||'')}</textarea><small style="display:block;color:#64748b;margin-top:6px">Если изменишь текст, он отправится на модерацию. Текущий текст останется опубликованным.</small></div><div class="edit-actions"><button class="edit-cancel" id="editCancel">${t('cancel')}</button><button class="edit-save" id="editSave">${t('save')}</button></div></div>`;$('editCancel').onclick=loadMine;$('editSave').onclick=async()=>{const btn=$('editSave');const phone=String($('editPhone').value||'').replace(/[\s()\-]/g,'');if(phone&&!/^\+9955\d{8}$/.test(phone)){toast('Телефон: +995 и 9 цифр');return;}btn.disabled=true;btn.textContent=t('loading');try{const rr=await apiFetch('/api/my-listing/'+encodeURIComponent(id),{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({price:$('editPrice').value.replace(/\s/g,''),currency:$('editCurrency').value,phone,...($('editRentPeriod')?.value?{rent_period:$('editRentPeriod').value}:{})})});if(!rr.ok){const er=await rr.json().catch(()=>({}));throw new Error(er.detail||er.error||'save_failed')}const proposed=$('editProposedDescription').value.trim();if(proposed!==String(x.description||'').trim()){const pr=await apiFetch('/api/my-listing/'+encodeURIComponent(id)+'/description-change',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({description:proposed})});if(!pr.ok){const pe=await pr.json().catch(()=>({}));toast('Цена сохранена. Описание не отправлено: '+(pe.error||'ошибка'));return;}toast('Цена сохранена · описание отправлено на проверку');}else{toast(t('save_ok'));}await loadMine()}catch(e){toast(e.message&&e.message!=='save_failed'?e.message:t('save_fail'));btn.disabled=false;btn.textContent=t('save')}};return;}$('mineList').innerHTML=`<div class="edit-panel"><div class="edit-title">✏️ ${t('edit')}</div><div class="edit-field"><label>${t('description')}</label><textarea id="editDescription">${esc(x.description||'')}</textarea></div><div class="edit-field"><label>${t('price')}</label><input id="editPrice" inputmode="decimal" value="${esc(x.price||'')}"></div>${isRental(x)?rentSelect('editRentPeriod',rentPeriod(x),!!rentPeriod(x)):''}<div class="edit-field"><label>${t('currency')}</label><select id="editCurrency">${!['USD','GEL'].includes(String(x.currency||'').toUpperCase())?'<option value="" selected disabled>Выберите валюту</option>':''}<option value="USD" ${String(x.currency).toUpperCase()==='USD'?'selected':''}>USD ($)</option><option value="GEL" ${String(x.currency).toUpperCase()==='GEL'?'selected':''}>GEL (₾)</option></select></div><div class="edit-field"><label>${t('address')}</label><input id="editAddress" value="${esc(x.address||'')}"></div>${x.category_key==='realestate'?`<div class="edit-field"><label>${t('district')}</label><select id="editDistrictKey"><option value="">Не указывать район</option>${districtChoices.map(([v,l])=>`<option value="${v}" ${String(x.district_key||'')===v?'selected':''}>${l}</option>`).join('')}</select></div>`:''}<div class="edit-field"><label>${t('phone')}</label><input id="editPhone" inputmode="tel" autocomplete="tel" placeholder="+995 XXX XX XX XX" value="${esc(x.phone||'')}"><small style="display:block;color:#778197;margin-top:6px">Формат Грузии: +995 и 9 цифр. Пример: +995 XXX XX XX XX</small></div><div class="edit-field"><label>${t('whatsapp')}</label><input id="editWhatsapp" value="${esc(x.whatsapp||'')}"></div><div class="edit-field"><label>${t('telegram')}</label><input id="editTelegram" value="${esc(x.telegram||'')}"></div><div class="edit-actions"><button class="edit-cancel" id="editCancel">${t('cancel')}</button><button class="edit-save" id="editSave">${t('save')}</button></div></div>`;$('editCancel').onclick=loadMine;$('editSave').onclick=async()=>{const rawPhone=String($('editPhone').value||'').trim();if(rawPhone){const compactPhone=rawPhone.replace(/[\s()\-]/g,'');if(!/^\+9955\d{8}$/.test(compactPhone)){toast('Телефон: формат +995 и 9 цифр. Пример: +995 XXX XX XX XX');return;}$('editPhone').value=compactPhone;}const payload={...($('editRentPeriod')?.value?{rent_period:$('editRentPeriod').value}:{}),description:$('editDescription').value,price:$('editPrice').value,currency:$('editCurrency').value,address:$('editAddress').value,phone:$('editPhone').value,whatsapp:$('editWhatsapp').value,telegram:$('editTelegram').value,...(document.getElementById('editDistrictKey')?{district_key:$('editDistrictKey').value}:{})};$('editSave').disabled=true;$('editSave').textContent=t('loading');try{const rr=await apiFetch('/api/my-listing/'+encodeURIComponent(id),{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});if(!rr.ok){const er=await rr.json().catch(()=>({}));throw new Error(er.detail||er.error||'save_failed')}toast(t('save_ok'));await loadMine()}catch(e){toast(e.message && e.message!=='save_failed'?e.message:t('save_fail'));$('editSave').disabled=false;$('editSave').textContent=t('save')}}}catch(e){toast(t('edit_fail'))}}
 async function mmCompleteMine(id,btn){const w=mmSoldWords(mineDetailPreviewCache.get(String(id)));if(btn.disabled||!confirm(w.confirm))return;btn.disabled=true;try{const r=await apiFetch('/api/my-listing/'+encodeURIComponent(id)+'/sold',{method:'POST'});if(!r.ok)throw 0;const d=await r.json();toast(w.ok+(d.channel_cleanup_pending?({ru:' · Telegram: требуется удаление администратором',en:' · Telegram: admin cleanup required',ka:' · Telegram: საჭიროა ადმინისტრატორის ჩარევა',uk:' · Telegram: потрібне видалення адміністратором'})[state.lang]||'':''));await loadMine()}catch(e){toast(w.fail)}finally{btn.disabled=false}}
 async function unpublishMine(id){if(!confirm(t('hide_confirm')))return;try{const r=await apiFetch('/api/my-listing/'+encodeURIComponent(id)+'/unpublish',{method:'POST'});if(!r.ok)throw 0;toast(t('hide_ok'));await loadMine()}catch(e){toast(t('hide_fail'))}}
-async function renewMine(id){if(!confirm('Продлить объявление на 10 дней?'))return;try{const r=await apiFetch('/api/my-listing/'+encodeURIComponent(id)+'/republish',{method:'POST'});if(!r.ok){const er=await r.json().catch(()=>({}));throw new Error(er.error||'renew_failed')}const data=await r.json();toast(data.renewed?'Объявление продлено на 10 дней':'Объявление снова опубликовано');await loadMine()}catch(e){toast('Не удалось продлить объявление: '+(e.message||'ошибка'))}}
-async function republishMine(id){if(!confirm(t('republish_confirm')))return;try{const r=await apiFetch('/api/my-listing/'+encodeURIComponent(id)+'/republish',{method:'POST'});if(!r.ok){const er=await r.json().catch(()=>({}));throw new Error(er.error||'republish_failed')}toast(t('republish_ok'));await loadMine()}catch(e){toast(e.message==='channel_publish_failed'?t('channel_fail'):t('republish_fail'))}}
+async function renewMine(id){if(!confirm('Продлить объявление на 10 дней?'))return;try{const r=await apiFetch('/api/my-listing/'+encodeURIComponent(id)+'/republish',{method:'POST'});if(!r.ok){const er=await r.json().catch(()=>({}));throw new Error(er.error||'renew_failed')}const data=await r.json();toast(data.status==='pending'?mmRepublishPendingText():data.renewed?t('renew_10_days'):t('republish_ok'));await loadMine()}catch(e){toast('Не удалось продлить объявление: '+(e.message||'ошибка'))}}
+function mmRepublishPendingText(){return ({ru:'Объявление отправлено на повторную модерацию',en:'Listing sent for another moderation review',ka:'განცხადება ხელახლა გაიგზავნა მოდერაციაზე',uk:'Оголошення надіслано на повторну модерацію'})[state.lang]||'Listing sent for moderation'}
+async function republishMine(id){if(!confirm(t('republish_confirm')))return;try{const r=await apiFetch('/api/my-listing/'+encodeURIComponent(id)+'/republish',{method:'POST'});if(!r.ok){const er=await r.json().catch(()=>({}));throw new Error(er.error||'republish_failed')}const result=await r.json();toast(result.status==='pending'?mmRepublishPendingText():t('republish_ok'));await loadMine()}catch(e){toast(e.message==='channel_publish_failed'?t('channel_fail'):t('republish_fail'))}}
 async function deleteMine(id){if(!confirm(t('delete_confirm')))return;try{const r=await apiFetch('/api/my-listing/'+encodeURIComponent(id),{method:'DELETE'});if(!r.ok)throw 0;mineDetailPreviewCache.delete(String(id));const card=Array.from(document.querySelectorAll('#mineList .mine-card')).find(el=>el.dataset.id===String(id));if(card){card.remove();if(!$('mineList').querySelector('.mine-card'))$('mineList').innerHTML=`<div class="empty">${mmMineEmpty()}</div>`;}mineLoadedAt=0;toast(t('delete_ok'))}catch(e){toast(t('delete_fail'))}}
 const mmSearchWords={ru:['Сохранить поиск','Мои подписки','Удалить','Подписок пока нет','Поиск сохранён','Уже сохранён','Максимум 10 подписок','Не удалось выполнить действие','Выберите категорию или введите запрос','Уведомления о новых объявлениях в Telegram'],en:['Save search','My saved searches','Delete','No saved searches','Search saved','Already saved','Maximum 10 searches','Action failed','Choose a category or enter a query','New listing notifications in Telegram'],uk:['Зберегти пошук','Мої підписки','Видалити','Підписок поки немає','Пошук збережено','Вже збережено','Максимум 10 підписок','Не вдалося виконати дію','Оберіть категорію або введіть запит','Сповіщення про нові оголошення в Telegram'],ka:['ძიების შენახვა','ჩემი გამოწერები','წაშლა','გამოწერები ჯერ არ არის','ძიება შენახულია','უკვე შენახულია','მაქსიმუმ 10 გამოწერა','მოქმედება ვერ შესრულდა','აირჩიეთ კატეგორია ან შეიყვანეთ მოთხოვნა','ახალი განცხადებების შეტყობინებები Telegram-ში']};
 function mmSearchWord(i){return (mmSearchWords[state.lang]||mmSearchWords.en)[i]}
@@ -14200,7 +14344,7 @@ if(homeHero){
 
 // Support form: sends the authenticated Telegram user's message to configured admins.
 (()=>{const overlay=$('mmSupportOverlay'),form=$('mmSupportForm'),message=$('mmSupportMessage'),send=$('mmSupportSend');if(!overlay||!form)return;const close=()=>{overlay.classList.remove('show');};$('mmSupportOpen').addEventListener('click',()=>{overlay.classList.add('show');setTimeout(()=>message.focus(),80)});$('mmSupportCancel').addEventListener('click',close);overlay.addEventListener('click',e=>{if(e.target===overlay)close()});document.addEventListener('keydown',e=>{if(e.key==='Escape')close()});form.addEventListener('submit',async e=>{e.preventDefault();const text=String(message.value||'').trim();if(!text){toast(t('support_empty'));message.focus();return}send.disabled=true;send.textContent=t('loading');try{const r=await apiFetch('/api/support',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({topic:$('mmSupportTopic').value,message:text,city:state.city,lang:state.lang})});const data=await r.json().catch(()=>({}));if(r.status===401){toast(t('login_telegram'));return}if(!r.ok||!data.ok)throw new Error(data.error||'support_failed');message.value='';close();toast(t('support_sent'))}catch(err){toast(t('support_failed'))}finally{send.disabled=false;send.textContent=t('support_send')}})})();
-apiFetch('/api/auth',{method:'POST'}).catch(()=>{});applyLang();const launchParams=new URLSearchParams(window.location.search);const renewParam=launchParams.get('renew');const sharedListingParam=launchParams.get('listing');const sharedSellerParam=launchParams.get('seller');if(renewParam&&/^\d+$/.test(renewParam)){(async()=>{try{const rr=await apiFetch('/api/my-listing/'+encodeURIComponent(renewParam)+'/republish',{method:'POST'});if(!rr.ok){const er=await rr.json().catch(()=>({}));throw new Error(er.error||'republish_failed')}history.replaceState({},'',window.location.pathname);toast(t('renew_10_days'));await loadMine()}catch(e){history.replaceState({},'',window.location.pathname);loadMine();toast(e.message==='renewal_window_closed'?t('republish_fail'):t('republish_fail'))}})()}else if(sharedListingParam&&/^\d+$/.test(sharedListingParam)){openDetail(sharedListingParam)}else if(sharedSellerParam&&/^\d+$/.test(sharedSellerParam)){load(true);openSellerProfile(sharedSellerParam,true)}else{load(true)}
+apiFetch('/api/auth',{method:'POST'}).catch(()=>{});applyLang();const launchParams=new URLSearchParams(window.location.search);const renewParam=launchParams.get('renew');const sharedListingParam=launchParams.get('listing');const sharedSellerParam=launchParams.get('seller');if(renewParam&&/^\d+$/.test(renewParam)){(async()=>{try{const rr=await apiFetch('/api/my-listing/'+encodeURIComponent(renewParam)+'/republish',{method:'POST'});if(!rr.ok){const er=await rr.json().catch(()=>({}));throw new Error(er.error||'republish_failed')}const result=await rr.json();history.replaceState({},'',window.location.pathname);toast(result.status==='pending'?mmRepublishPendingText():t('renew_10_days'));await loadMine()}catch(e){history.replaceState({},'',window.location.pathname);loadMine();toast(e.message==='renewal_window_closed'?t('republish_fail'):t('republish_fail'))}})()}else if(sharedListingParam&&/^\d+$/.test(sharedListingParam)){openDetail(sharedListingParam)}else if(sharedSellerParam&&/^\d+$/.test(sharedSellerParam)){load(true);openSellerProfile(sharedSellerParam,true)}else{load(true)}
 // About Madloba Market: localized modal opened from the bottom of the home catalog.
 (()=>{
  const modal=$('mmAboutModal'),open=$('mmAboutOpen'),close=$('mmAboutClose'),x=$('mmAboutX');
@@ -16699,7 +16843,7 @@ box.innerHTML=html;
 if(kind==='user')loadAdminUserRestrictions(box.querySelector('#adminUserRestrictions'),id,initData);
 box.querySelectorAll('[data-admin-photo]').forEach(btn=>btn.addEventListener('click',()=>{const viewer=document.createElement('div');viewer.className='admin-detail-viewer';const close=document.createElement('button');close.textContent='Закрыть ✕';close.onclick=()=>viewer.remove();const img=document.createElement('img');img.src='/media/'+encodeURIComponent(id)+'/'+btn.dataset.adminPhoto;img.alt='Фотография объявления';img.onerror=()=>{img.alt='Фото недоступно'};viewer.append(close,img);viewer.addEventListener('click',e=>{if(e.target===viewer)viewer.remove()});modal.append(viewer);}));
 const copyPhone=document.getElementById('copyAdminPhone');if(copyPhone)copyPhone.addEventListener('click',async()=>{try{if(navigator.clipboard&&navigator.clipboard.writeText){await navigator.clipboard.writeText(String(x.phone||''));copyPhone.textContent='Скопировано'}else{copyPhone.textContent=String(x.phone||'Не удалось скопировать')}}catch(e){copyPhone.textContent='Не удалось скопировать'}});
-const unpublish=document.getElementById('adminUnpublishListing');if(unpublish)unpublish.addEventListener('click',async()=>{if(unpublish.disabled)return;if(!window.confirm('Снять объявление с публикации? Пост будет удалён из Telegram, а объявление переместится в архив.'))return;unpublish.disabled=true;unpublish.textContent='Выполняется…';const statusBox=document.getElementById('adminListingActionStatus');if(statusBox)statusBox.textContent='Проверяем удаление публикации…';try{const response=await fetch('/api/admin/listing/'+encodeURIComponent(id)+'/unpublish',{method:'POST',headers:{'X-Telegram-Init-Data':initData}});const result=await response.json().catch(()=>({}));if(!response.ok||!result.ok)throw new Error(result.message||({channel_cleanup_failed:'Не удалось удалить пост из Telegram. Объявление не изменено.',channel_message_ids_missing:'Нет ID сообщения Telegram. Статус не изменён.',db_update_failed:'Пост удалён, но статус в каталоге не обновлён. Повтори действие.',admin_only:'Нет прав администратора.',invalid_status:'Это объявление сейчас нельзя снять с публикации.'}[result.error]||'Не удалось выполнить действие.'));if(statusBox)statusBox.textContent='Объявление снято с публикации и перемещено в архив.';await showAdminDetail('listing',id,initData)}catch(error){if(statusBox)statusBox.textContent=error.message||'Ошибка выполнения';unpublish.disabled=false;unpublish.textContent='Снять с публикации'}});const manualCleanup=document.getElementById('adminConfirmManualCleanup');if(manualCleanup)manualCleanup.addEventListener('click',async()=>{if(manualCleanup.disabled)return;if(!window.confirm('Подтверди: ты уже вручную удалил все указанные публикации из Telegram? Это действие позволит архивировать объявление.'))return;manualCleanup.disabled=true;manualCleanup.textContent='Подтверждаем…';const statusBox=document.getElementById('adminListingActionStatus');if(statusBox)statusBox.textContent='Обновляем статус объявления…';try{const response=await fetch('/api/admin/listing/'+encodeURIComponent(id)+'/confirm-manual-cleanup',{method:'POST',headers:{'X-Telegram-Init-Data':initData}});const result=await response.json().catch(()=>({}));if(!response.ok||!result.ok)throw new Error(result.message||'Не удалось подтвердить ручную очистку.');if(statusBox)statusBox.textContent='Ручная очистка подтверждена. Статус: '+(result.status==='archived'?'в архиве':result.status);await showAdminDetail('listing',id,initData)}catch(error){if(statusBox)statusBox.textContent=error.message||'Ошибка';manualCleanup.disabled=false;manualCleanup.textContent='Подтвердить ручное удаление поста'}});const restore=document.getElementById('adminRestoreListing');if(restore)restore.addEventListener('click',async()=>{if(restore.disabled)return;if(!window.confirm('Восстановить объявление? Оно будет повторно опубликовано в каталоге и Telegram без создания новой записи.'))return;restore.disabled=true;restore.textContent='Публикуем…';const statusBox=document.getElementById('adminListingActionStatus');if(statusBox)statusBox.textContent='Проверяем данные и фотографии, затем публикуем…';try{const response=await fetch('/api/admin/listing/'+encodeURIComponent(id)+'/restore',{method:'POST',headers:{'X-Telegram-Init-Data':initData}});const result=await response.json().catch(()=>({}));if(!response.ok||!result.ok)throw new Error(result.message||({listing_data_incomplete:'Не хватает данных объявления для публикации.',channel_publish_failed:'Не удалось опубликовать объявление в Telegram.',republish_in_progress:'Восстановление уже выполняется.',invalid_status:'Это объявление сейчас нельзя восстановить.'}[result.error]||'Не удалось восстановить объявление.'));if(statusBox)statusBox.textContent='Объявление восстановлено и опубликовано.';await showAdminDetail('listing',id,initData);const archive=document.getElementById('adminArchivedListings');if(archive&&archive.style.display!=='none')await loadAdminArchivedListings(initData)}catch(error){if(statusBox)statusBox.textContent=error.message||'Ошибка восстановления';restore.disabled=false;restore.textContent='Восстановить из архива'}});box.querySelectorAll('[data-user-listing]').forEach(b=>b.addEventListener('click',()=>showAdminDetail('listing',b.dataset.userListing,initData)));
+const unpublish=document.getElementById('adminUnpublishListing');if(unpublish)unpublish.addEventListener('click',async()=>{if(unpublish.disabled)return;if(!window.confirm('Снять объявление с публикации? Пост будет удалён из Telegram, а объявление переместится в архив.'))return;unpublish.disabled=true;unpublish.textContent='Выполняется…';const statusBox=document.getElementById('adminListingActionStatus');if(statusBox)statusBox.textContent='Проверяем удаление публикации…';try{const response=await fetch('/api/admin/listing/'+encodeURIComponent(id)+'/unpublish',{method:'POST',headers:{'X-Telegram-Init-Data':initData}});const result=await response.json().catch(()=>({}));if(!response.ok||!result.ok)throw new Error(result.message||({channel_cleanup_failed:'Не удалось удалить пост из Telegram. Объявление не изменено.',channel_message_ids_missing:'Нет ID сообщения Telegram. Статус не изменён.',db_update_failed:'Пост удалён, но статус в каталоге не обновлён. Повтори действие.',admin_only:'Нет прав администратора.',invalid_status:'Это объявление сейчас нельзя снять с публикации.'}[result.error]||'Не удалось выполнить действие.'));if(statusBox)statusBox.textContent='Объявление снято с публикации и перемещено в архив.';await showAdminDetail('listing',id,initData)}catch(error){if(statusBox)statusBox.textContent=error.message||'Ошибка выполнения';unpublish.disabled=false;unpublish.textContent='Снять с публикации'}});const manualCleanup=document.getElementById('adminConfirmManualCleanup');if(manualCleanup)manualCleanup.addEventListener('click',async()=>{if(manualCleanup.disabled)return;if(!window.confirm('Подтверди: ты уже вручную удалил все указанные публикации из Telegram? Это действие позволит архивировать объявление.'))return;manualCleanup.disabled=true;manualCleanup.textContent='Подтверждаем…';const statusBox=document.getElementById('adminListingActionStatus');if(statusBox)statusBox.textContent='Обновляем статус объявления…';try{const response=await fetch('/api/admin/listing/'+encodeURIComponent(id)+'/confirm-manual-cleanup',{method:'POST',headers:{'X-Telegram-Init-Data':initData}});const result=await response.json().catch(()=>({}));if(!response.ok||!result.ok)throw new Error(result.message||'Не удалось подтвердить ручную очистку.');if(statusBox)statusBox.textContent='Ручная очистка подтверждена. Статус: '+(result.status==='archived'?'в архиве':result.status);await showAdminDetail('listing',id,initData)}catch(error){if(statusBox)statusBox.textContent=error.message||'Ошибка';manualCleanup.disabled=false;manualCleanup.textContent='Подтвердить ручное удаление поста'}});const restore=document.getElementById('adminRestoreListing');if(restore)restore.addEventListener('click',async()=>{if(restore.disabled)return;if(!window.confirm('Восстановить объявление? Оно будет повторно опубликовано в каталоге и Telegram без создания новой записи.'))return;restore.disabled=true;restore.textContent='Публикуем…';const statusBox=document.getElementById('adminListingActionStatus');if(statusBox)statusBox.textContent='Проверяем данные и фотографии, затем публикуем…';try{const response=await fetch('/api/admin/listing/'+encodeURIComponent(id)+'/restore',{method:'POST',headers:{'X-Telegram-Init-Data':initData}});const result=await response.json().catch(()=>({}));if(!response.ok||!result.ok)throw new Error(result.message||({listing_data_incomplete:'Не хватает данных объявления для публикации.',channel_publish_failed:'Не удалось опубликовать объявление в Telegram.',republish_in_progress:'Восстановление уже выполняется.',invalid_status:'Это объявление сейчас нельзя восстановить.'}[result.error]||'Не удалось восстановить объявление.'));if(statusBox)statusBox.textContent=result.status==='pending'?'Объявление отправлено на повторную модерацию.':'Объявление восстановлено и опубликовано.';await showAdminDetail('listing',id,initData);const archive=document.getElementById('adminArchivedListings');if(archive&&archive.style.display!=='none')await loadAdminArchivedListings(initData)}catch(error){if(statusBox)statusBox.textContent=error.message||'Ошибка восстановления';restore.disabled=false;restore.textContent='Восстановить из архива'}});box.querySelectorAll('[data-user-listing]').forEach(b=>b.addEventListener('click',()=>showAdminDetail('listing',b.dataset.userListing,initData)));
 }catch(e){box.textContent='Не удалось загрузить подробности. Проверь логи Render.'}}
 document.getElementById('closeDetail').addEventListener('click',()=>document.getElementById('detailModal').style.display='none');document.getElementById('adminReturnToApp')?.addEventListener('click',()=>{window.location.replace('/app')});document.getElementById('adminReturnToAppFromDetail')?.addEventListener('click',()=>{window.location.replace('/app')});document.getElementById('detailModal').addEventListener('click',e=>{if(e.target.id==='detailModal')e.currentTarget.style.display='none'});let adminSwipeStart=null;
 function adminGoBackOneLevel(){
@@ -17464,7 +17608,7 @@ def _mm_hybrid_worker(request_id):
             if not ok or not found or not isinstance(current, dict) or current.get("status", "pending") != "pending" or current.get("user_chat_id") != author or current.get("data") != snapshot or current.get("_telegram_publish_state") or current.get("_telegram_publish_result"):
                 return
             moderation_requests[request_id] = current
-            moderate_publish(request_id, int(ADMIN_CHAT_ID), None)
+            moderate_publish(request_id, int(ADMIN_CHAT_ID), None, expected_snapshot=snapshot)
     except Exception as exc:
         print("HYBRID_WORKER", request_id, type(exc).__name__, flush=True)
     finally:
@@ -19068,6 +19212,8 @@ def mini_app_admin_restore_listing(listing_id):
     if not claimed:
         return jsonify({"error":"republish_in_progress"}), 409
 
+    row = claimed[0]
+
     def release_lock():
         supabase_request("PATCH", "listings", params={
             "id":f"eq.{int(listing_id)}", "status":"eq.archived",
@@ -19103,6 +19249,16 @@ def mini_app_admin_restore_listing(listing_id):
         return jsonify({"error":"photos_lookup_failed"}), 503
     data["photos"] = [str(x.get("photo_url")) for x in photo_rows if x.get("photo_url")]
 
+    if _mm_republish_needs_review(row):
+        owners = supabase_request("GET", "users", params={"select":"telegram_id", "id":f"eq.{row.get('user_id')}", "limit":"1"})
+        if not owners or not owners[0].get("telegram_id"):
+            release_lock()
+            return jsonify({"error":"owner_lookup_failed"}), 503
+        queued = _mm_queue_existing_listing(row, data, owners[0]["telegram_id"], lock_time, "admin", admin.get("id"))
+        if queued is None:
+            release_lock()
+            return jsonify({"error":"moderation_storage_unavailable"}), 503
+        return jsonify(queued), 202
     try:
         result = publish_listing(data)
     except Exception as exc:
@@ -19422,6 +19578,8 @@ def mini_app_update_listing(listing_id):
         return rate_limit
     if not row:
         return jsonify({"error":"not_found"}), 404
+    if _mm_republish_pending(row):
+        return jsonify({"error":"republish_review_pending"}), 409
     payload = request.get_json(silent=True) or {}
     if "rent_period" in payload:
         meta = row.get("metadata") or {}
@@ -19512,6 +19670,20 @@ def mini_app_update_listing(listing_id):
     metadata["currency"] = currency
     metadata["price"] = raw_price
     metadata.pop("_telegram_id", None)
+    if edit_status == "archived":
+        previous_metadata = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+        # Normalise numeric price to avoid treating 100 and 100.00 as different.
+        old_price = row.get("price")
+        try:
+            price_changed = (None if old_price is None else float(old_price)) != price
+        except (TypeError, ValueError, OverflowError):
+            price_changed = True
+        changed = price_changed or any(str(row.get(key) or "") != str(value or "") for key, value in (
+            ("description", description), ("address", address), ("phone", phone), ("currency", currency)))
+        changed = changed or any((previous_metadata.get(key) or "") != (metadata.get(key) or "")
+                                 for key in ("whatsapp", "telegram", "district_key", "details"))
+        if changed:
+            metadata["_mm_republish_checked"] = False
 
     # Повторно ограничиваем UPDATE владельцем на уровне БД.
     # Это защита от гонок между проверкой владения и изменением записи.
@@ -19664,6 +19836,8 @@ def mini_app_republish_listing(listing_id):
             return jsonify({"error":"db_update_failed"}), 503
         load_supabase_published_listings()
         return jsonify({"ok":True, "expires_at":new_expiry, "renewed":True})
+    if _mm_republish_pending(row):
+        return jsonify({"ok":True,"status":"pending","listing_id":int(listing_id)})
     if status != "archived":
         return jsonify({"error":"not_republishable"}), 400
 
@@ -19755,6 +19929,12 @@ def mini_app_republish_listing(listing_id):
         return jsonify({"error":"photo_lookup_failed"}), 503
     data["photos"] = [str(x.get("photo_url")) for x in photo_rows if x.get("photo_url")]
 
+    if _mm_republish_needs_review(row):
+        queued = _mm_queue_existing_listing(row, data, user.get("id"), lock_time, "owner", user.get("id"))
+        if queued is None:
+            _release_republish_lock()
+            return jsonify({"error":"moderation_storage_unavailable"}), 503
+        return jsonify(queued), 202
     try:
         result = publish_listing(data)
     except Exception as exc:
@@ -19809,6 +19989,8 @@ def mini_app_delete_listing(listing_id):
         return rate_limit
     if not row:
         return jsonify({"error":"not_found"}), 404
+    if _mm_republish_pending(row):
+        return jsonify({"error":"republish_review_pending"}), 409
     # Serialize owner deletion against lifecycle purge and owner/admin republishing.
     # Do not remove a listing's files until its Telegram references are durable.
     lock_time = _utc_now_iso()
