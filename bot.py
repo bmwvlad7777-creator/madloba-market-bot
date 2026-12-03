@@ -16633,23 +16633,43 @@ async function openAdminModerationDetail(id,initData){
    </div>`;
   const screening=document.createElement('div');
   screening.style.cssText='margin:12px 0;padding:12px;border:1px solid #dbe5f0;border-radius:12px;background:#f8fafc';
-  screening.innerHTML='<strong>Автоматическая проверка описания</strong><div class="muted" data-text-result role="status" style="margin:8px 0">Ожидает проверки</div><button type="button" data-text-recheck style="padding:9px 12px;border:1px solid #cbd5e1;border-radius:9px;background:white;color:#176fda">Проверить сохранённое описание</button>';
+  screening.innerHTML='<strong>Автоматическая проверка текста</strong><div class="muted" data-text-result role="status" style="margin:8px 0;white-space:pre-line">Ожидает проверки</div><div data-text-matches style="overflow-wrap:anywhere"></div><div data-text-preview style="white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0" hidden></div><div class="muted" style="font-size:12px;margin:8px 0">Проверка сохранённых данных. Не подтверждает проверку фотографий или решение о публикации.</div><button type="button" data-text-recheck style="padding:9px 12px;border:1px solid #cbd5e1;border-radius:9px;background:white;color:#176fda;max-width:100%">Проверить сохранённое описание</button>';
   box.querySelector('#adminModerationDescriptionText').after(screening);
-  const screenResult=screening.querySelector('[data-text-result]'),screenButton=screening.querySelector('[data-text-recheck]');
+  const screenResult=screening.querySelector('[data-text-result]'),screenButton=screening.querySelector('[data-text-recheck]'),screenMatches=screening.querySelector('[data-text-matches]'),screenPreview=screening.querySelector('[data-text-preview]');
   let screeningVersion=0;
+  function clearTextScreen(){screenMatches.replaceChildren();screenPreview.replaceChildren();screenPreview.hidden=true;screenResult.style.color='';}
+  function invalidateTextScreen(message){screeningVersion++;clearTextScreen();screenResult.textContent=message;}
+  function showTextMatches(matches,description){
+   if(!matches.length)return;
+   const label=document.createElement('div');label.textContent='Подозрительные фрагменты в данных объявления:';label.style.cssText='font-weight:650;margin:6px 0';screenMatches.append(label);
+   const markStyle='background:#fee2e2;color:#991b1b;border-radius:4px;padding:1px 3px;overflow-wrap:anywhere';
+   for(const word of matches){const mark=document.createElement('mark');mark.style.cssText=markStyle;mark.textContent=word;screenMatches.append(mark,document.createTextNode(' '));}
+   // Use text nodes only; never interpolate seller content into HTML.
+   const literal=matches.slice().sort((a,b)=>b.length-a.length).map(word=>word.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'));
+   const parts=String(description||'').split(new RegExp('('+literal.join('|')+')','giu'));
+   if(parts.length>1){screenPreview.hidden=false;const caption=document.createElement('div');caption.textContent='Сохранённое описание:';caption.style.fontWeight='650';screenPreview.append(caption);for(let i=0;i<parts.length;i++){if(i%2){const mark=document.createElement('mark');mark.style.cssText=markStyle;mark.textContent=parts[i];screenPreview.append(mark);}else screenPreview.append(document.createTextNode(parts[i]));}}
+  }
   async function runTextScreen(){
-   const version=++screeningVersion;screenButton.disabled=true;screenResult.textContent='Проверяем сохранённое описание…';
+   const version=++screeningVersion;screenButton.disabled=true;clearTextScreen();screenResult.textContent='Проверяем сохранённые данные…';
    try{
     const rr=await fetch('/api/admin/moderation/'+encodeURIComponent(id)+'/text-check',{method:'POST',headers:{'X-Telegram-Init-Data':initData}});
     const result=await rr.json();if(!rr.ok)throw Error('check_failed');
     if(version!==screeningVersion)return;
-    const labels={not_configured:'API проверки не настроен. Решение принимает модератор.',not_flagged:'Сервис не выявил нарушений безопасности. Требуется ручное решение.',manual_review:'Требуется ручная проверка описания.',unavailable:'Сервис недоступен. Требуется ручная проверка.'};
-    screenResult.textContent=(labels[result.status]||labels.unavailable)+(Array.isArray(result.categories)&&result.categories.length?' '+result.categories.join(', '):'');
-   }catch(e){if(version===screeningVersion)screenResult.textContent='Проверка недоступна. Требуется ручное решение.';}
+    const labels={not_configured:'не настроен',not_flagged:'не выявил нарушений безопасности',manual_review:'требуется ручная проверка',unavailable:'недоступен'};
+    const local=result.marketplace_status,ai=result.openai_status;
+    const matches=Array.isArray(result.marketplace_matches)?result.marketplace_matches.filter(v=>typeof v==='string'&&v.length>0).slice(0,30):[];
+    const localLabel=local==='manual_review'?'найдены подозрительные фрагменты':local==='not_flagged'?'совпадений с правилами не найдено':'результат недоступен';
+    const aiLabel=labels[ai]||labels.unavailable;
+    const categories=Array.isArray(result.categories)&&result.categories.length?' ('+result.categories.join(', ')+')':'';
+    const warning=local==='manual_review'||ai==='manual_review';
+    screenResult.textContent=(warning?'Требуется ручная проверка.':local==='not_flagged'&&ai==='not_flagged'?'Текстовые проверки не выявили нарушений. Решение принимает модератор.':'Проверка неполная. Требуется ручное решение.')+'\nФильтр Madloba Market: '+localLabel+'.\nOpenAI (описание): '+aiLabel+categories+'.';
+    if(warning)screenResult.style.color='#b42318';
+    showTextMatches(matches,x.description);
+   }catch(e){if(version===screeningVersion){clearTextScreen();screenResult.textContent='Проверка недоступна. Требуется ручное решение.';}}
    finally{screenButton.disabled=false;}
   }
   screenButton.addEventListener('click',runTextScreen);
-  box.querySelector('#adminModerationDescriptionText').addEventListener('input',()=>{screeningVersion++;screenResult.textContent='Описание изменено. Сохраните и повторите проверку.';});
+  box.querySelector('#adminModerationDescriptionText').addEventListener('input',()=>invalidateTextScreen('Описание изменено. Сохраните и повторите проверку.'));
   runTextScreen();
   const priceInput=box.querySelector('#adminModerationPriceText');
   const descriptionText=box.querySelector('#adminModerationDescriptionText');
@@ -16732,6 +16752,7 @@ async function openAdminModerationDetail(id,initData){
     if('contact' in changes)x.contact=result.contact;
     if(changes.details){Object.assign(x.details,result.details);editableDetails.forEach(entry=>{if(entry[0] in result.details)entry[1]=result.details[entry[0]]})}
     savedModerationSnapshot=submittedSnapshot;
+    if('description' in changes||changes.details)invalidateTextScreen('Данные обновлены. Повторите проверку сохранённых данных.');
     status.textContent=moderationFormSnapshot()===savedModerationSnapshot?'✓ Изменения сохранены':'✓ Сохранено. Есть новые изменения — сохраните ещё раз.';
    }catch(e){status.textContent='Ошибка: '+(e.message||'не удалось сохранить')+'. Данные в форме сохранены для повторной попытки.'}
    finally{moderationSaveInProgress=false;save.disabled=false}
@@ -17458,16 +17479,37 @@ def mini_app_admin_moderation_detail(request_id):
 
 # HYBRID-04: local marketplace text policy; no paid API calls.
 # Conservative advisory filter: matches require manual review, not rejection.
-def _mm_marketplace_policy(data):
+_MM_MARKETPLACE_PATTERNS = (
+    r"\b(?:кокаин|кокаїн|героин|героїн|наркотик|марихуан|мефедрон|метамфетамин|метамфетамін|амфетамин|амфетамін|гашиш|пистолет|пістолет|огнестрельн|вогнепальн|боеприпас|боєприпас|проституц|проституці)\w*",
+    r"\b(?:cocaine|heroin|methamphetamine|fentanyl|marijuana|cannabis|ecstasy|firearms?|handguns?|pistols?|ammunition|prostitution|counterfeit|stolen goods)\b",
+    r"(?:კოკაინ|ჰეროინ|ნარკოტიკ|მარიხუან|მეტამფეტამინ|ამფეტამინ|ჰაშიშ|ცეცხლსასროლ|პისტოლეტ|იარაღ|საბრძოლო მასალ|პროსტიტუც)",
+)
+
+def _mm_marketplace_policy_text(data):
     fields = {k: data.get(k) for k in ("title", "category", "subcategory", "type", "description", "details")}
     text = unicodedata.normalize("NFKC", json.dumps(fields, ensure_ascii=False)).casefold()
-    text = "".join(c for c in text if unicodedata.category(c) != "Cf")
-    patterns = (
-        r"\b(?:кокаин|кокаїн|героин|героїн|наркотик|марихуан|мефедрон|метамфетамин|метамфетамін|амфетамин|амфетамін|гашиш|пистолет|пістолет|огнестрельн|вогнепальн|боеприпас|боєприпас|проституц|проституці)\w*",
-        r"\b(?:cocaine|heroin|methamphetamine|fentanyl|marijuana|cannabis|ecstasy|firearms?|handguns?|pistols?|ammunition|prostitution|counterfeit|stolen goods)\b",
-        r"(?:კოკაინ|ჰეროინ|ნარკოტიკ|მარიხუან|მეტამფეტამინ|ამფეტამინ|ჰაშიშ|ცეცხლსასროლ|პისტოლეტ|იარაღ|საბრძოლო მასალ|პროსტიტუც)",
-    )
-    return not any(re.search(pattern, text) for pattern in patterns)
+    return "".join(c for c in text if unicodedata.category(c) != "Cf")
+
+
+def _mm_marketplace_policy(data):
+    text = _mm_marketplace_policy_text(data)
+    return not any(re.search(pattern, text) for pattern in _MM_MARKETPLACE_PATTERNS)
+
+
+def _mm_marketplace_review_matches(data):
+    # Same normalized input and rules as the publication gate; bounded output.
+    text = _mm_marketplace_policy_text(data)
+    matches = []
+    seen = set()
+    for pattern in _MM_MARKETPLACE_PATTERNS:
+        for match in re.finditer(pattern, text):
+            fragment = match.group(0)[:120]
+            if fragment not in seen:
+                seen.add(fragment)
+                matches.append(fragment)
+                if len(matches) >= 30:
+                    return matches
+    return matches
 
 
 # HYBRID-01: fail-closed screening of the immutable submission snapshot.
@@ -17641,11 +17683,21 @@ def mini_app_admin_moderation_text_check(request_id):
         return jsonify({"error": "request_not_found"}), 404
     data = item.get("data") or {}
     description = str(data.get("description") or "")
+    matches = _mm_marketplace_review_matches(data)
+
+    def report(openai_status, categories=None, **extra):
+        # Advisory only. This is a fresh text check, not a historical worker verdict.
+        status = "manual_review" if matches or openai_status == "manual_review" else openai_status
+        return jsonify({"status": status, "openai_status": openai_status,
+                        "marketplace_status": "manual_review" if matches else "not_flagged",
+                        "marketplace_matches": matches, "categories": categories or [],
+                        **extra})
+
     key = os.environ.get("OPENAI_API_KEY", "").strip()
     if not key:
-        return jsonify({"status": "not_configured"})
+        return report("not_configured")
     if not description.strip():
-        return jsonify({"status": "manual_review", "reason": "empty_description"})
+        return report("manual_review", reason="empty_description")
     limited = _mm_rate_limit_guard("admin_text_check", str(user.get("id")), 20, 60)
     if limited:
         return limited
@@ -17658,13 +17710,13 @@ def mini_app_admin_moderation_text_check(request_id):
         )
         response.raise_for_status()
         result = response.json()["results"][0]
-        if type(result.get("flagged")) is not bool or not isinstance(result.get("categories"), dict):
+        if (type(result.get("flagged")) is not bool or not isinstance(result.get("categories"), dict)
+                or not result["categories"] or any(type(v) is not bool for v in result["categories"].values())):
             raise ValueError("invalid moderation response")
         categories = [k for k, v in result["categories"].items() if v is True]
         print(f"MOD_TEXT_CHECK request_id={request_id} upstream_status={response.status_code} flagged={result['flagged']}", flush=True)
-        return jsonify({"status": "manual_review" if result["flagged"] or categories else "not_flagged",
-                        "categories": categories,
-                        "description_hash": hashlib.sha256(description.encode("utf-8")).hexdigest()})
+        return report("manual_review" if result["flagged"] or categories else "not_flagged",
+                      categories, description_hash=hashlib.sha256(description.encode("utf-8")).hexdigest())
     except requests.HTTPError as exc:
         upstream = exc.response
         status = upstream.status_code if upstream is not None else None
@@ -17678,10 +17730,10 @@ def mini_app_admin_moderation_text_check(request_id):
             except (ValueError, TypeError, AttributeError):
                 pass
         print(f"MOD_TEXT_CHECK request_id={request_id} upstream_status={status} error_code={error_code}", flush=True)
-        return jsonify({"status": "unavailable"})
+        return report("unavailable")
     except (requests.RequestException, ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
         print(f"MOD_TEXT_CHECK request_id={request_id} error_type={type(exc).__name__}", flush=True)
-        return jsonify({"status": "unavailable"})
+        return report("unavailable")
 
 
 @app.get("/api/admin/moderation/<int:request_id>/photo/<int:photo_index>")
