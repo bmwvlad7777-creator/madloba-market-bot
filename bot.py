@@ -21804,6 +21804,12 @@ def mini_app_listings():
         return result, (time.perf_counter() - _fav_worker_started) * 1000
 
     favorite_future = LISTING_READ_EXECUTOR.submit(_load_favorite_ids) if current_user_id and rows else None
+    # PERF-15: price history only needs the final set of listing IDs. Overlap
+    # its existing read with photo/favorite reads, using the same shared pool.
+    # Workers return events, never mutate public items or access Flask context.
+    price_drop_future = LISTING_READ_EXECUTOR.submit(
+        _mm_read_price_drops, [row["id"] for row in rows]
+    ) if rows else None
     _perf_phase_started = time.perf_counter()
     photo_rows = photo_future.result() if photo_future is not None else []
     _perf_photo_wait_done = time.perf_counter()
@@ -21881,8 +21887,8 @@ def mini_app_listings():
 
     print(f"PERF listings_phase=item_details ms={(time.perf_counter() - _perf_details_started) * 1000:.1f} rows={len(items)}")
     _perf_price_drops_started = time.perf_counter()
-    _mm_attach_price_drops(items)
-    print(f"PERF listings_phase=price_drops ms={(time.perf_counter() - _perf_price_drops_started) * 1000:.1f} rows={len(items)}")
+    _mm_attach_price_drops(items, latest_future=price_drop_future)
+    print(f"PERF listings_phase=price_drops ms={(time.perf_counter() - _perf_price_drops_started) * 1000:.1f} rows={len(items)} parallel={int(price_drop_future is not None)}")
     _perf_response_items_started = time.perf_counter()
     items_by_id = {int(item["id"]): item for item in items}
     popular_items = [items_by_id[lid] for lid in popular_ids if lid in items_by_id]
@@ -22805,16 +22811,14 @@ def _ss_notification_pass():
     print("SAVED SEARCH PASS END:", counts, flush=True)
 
 
-def _mm_attach_price_drops(items):
-    """Public display only; one batched lookup per page, fail open."""
-    from decimal import Decimal
-    for item in items:
-        item.pop("price_drop", None)
+def _mm_read_price_drops(listing_ids):
+    """Fetch the same latest seven-day events without touching response items."""
+    started = time.perf_counter()
+    ids = sorted({int(lid) for lid in listing_ids})
+    latest = {}
+    if not ids:
+        return latest
     try:
-        ids = sorted({int(x["id"]) for x in items})
-        if not ids:
-            return
-        latest = {}
         cutoff = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
         for event in _ss_pages("mm_price_drop_events", {
             "select": "id,listing_id,old_price,new_price,currency,created_at",
@@ -22822,6 +22826,21 @@ def _mm_attach_price_drops(items):
             "created_at": "gte." + cutoff,
         }):
             latest[int(event["listing_id"])] = event
+        return latest
+    finally:
+        print(f"PERF listings_phase=price_drops_read ms={(time.perf_counter() - started) * 1000:.1f} ids={len(ids)}")
+
+
+def _mm_attach_price_drops(items, *, latest_future=None):
+    """Public display only; one batched lookup per page, fail open."""
+    from decimal import Decimal
+    for item in items:
+        item.pop("price_drop", None)
+    try:
+        if not items:
+            return
+        latest = (latest_future.result() if latest_future is not None
+                  else _mm_read_price_drops(x["id"] for x in items))
         for item in items:
             event = latest.get(int(item["id"]))
             if not event or item.get("currency") != event["currency"]:
