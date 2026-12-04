@@ -14181,9 +14181,53 @@ function mmMineTabsRefresh(){const words=mmMineWords();document.querySelectorAll
 function mmMineEmpty(){return mmMineWords()[3+['active','sold','archive'].indexOf(mmMineTab)];}
 document.querySelectorAll('#mmMineTabs button').forEach(b=>b.onclick=()=>{if(mmMineTab===b.dataset.mineTab)return;mmMineTab=b.dataset.mineTab;loadMine();mmAccountScroll('mineView');});
 function mmStatsMarkup(d={}){const l=({ru:['Просмотры','Избранное','Звонки','Telegram'],en:['Views','Favorites','Call taps','Telegram'],ka:['ნახვები','რჩეული','ზარები','Telegram'],uk:['Перегляди','Обране','Дзвінки','Telegram']})[state.lang]||['Views','Favorites','Call taps','Telegram'];const paths=['<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>','<path d="M20.8 8.6c0 4-8.8 9.4-8.8 9.4S3.2 12.6 3.2 8.6A4.6 4.6 0 0 1 12 6.7a4.6 4.6 0 0 1 8.8 1.9Z"/>','<path d="M5 3h4l2 5-3 2a15 15 0 0 0 6 6l2-3 5 2v4c0 2-2 2-3 2C10 20 4 14 3 6c0-2 1-3 2-3Z"/>','<path d="m3 10 18-7-5 18-5-7-8-4Zm8 4 10-11"/>'];return '<div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;border-top:1px solid #e2e8f0;margin-top:10px;padding-top:10px;text-align:center">'+['listing_view','favorites','phone_click','telegram_click'].map((k,i)=>`<div style="min-width:0;color:#64748b;display:flex;flex-direction:column;align-items:center;gap:3px"><svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${paths[i]}</svg><b style="font-size:16px;color:#142033;overflow-wrap:anywhere">${d[k]==null?'—':esc(Number(d[k]).toLocaleString())}</b><span style="font-size:10px;overflow-wrap:anywhere">${esc(l[i])}</span></div>`).join('')+'</div>'}
-let mmStatsObserver=null,mmStatsQueue=[],mmStatsBusy=false,mmStatsLast=0;
-async function mmStatsDrain(){if(mmStatsBusy)return;mmStatsBusy=true;try{while(mmStatsQueue.length){const card=mmStatsQueue.shift();if(!card.isConnected||!$('mineView').classList.contains('show'))continue;await new Promise(r=>setTimeout(r,Math.max(0,2200-(Date.now()-mmStatsLast))));if(!card.isConnected||!$('mineView').classList.contains('show'))continue;mmStatsLast=Date.now();const box=card.querySelector('[data-seller-stats]');try{const r=await apiFetch('/api/my-listing/'+encodeURIComponent(card.dataset.id)+'/stats');if(!r.ok)throw 0;const d=await r.json();if(card.isConnected)box.innerHTML=mmStatsMarkup(d);}catch(_){if(card.isConnected){box.title=({ru:'Не удалось загрузить',en:'Unable to load',ka:'ჩატვირთვა ვერ მოხერხდა',uk:'Не вдалося завантажити'})[state.lang]||'Unable to load';}}}}finally{mmStatsBusy=false;}}
-function mmObserveStats(){if(mmStatsObserver)mmStatsObserver.disconnect();mmStatsQueue=[];const cards=Array.from(document.querySelectorAll('#mineList .mine-card'));if(typeof IntersectionObserver==='undefined'){mmStatsQueue.push(...cards);mmStatsDrain();return;}mmStatsObserver=new IntersectionObserver(entries=>{for(const e of entries){if(e.isIntersecting){mmStatsObserver.unobserve(e.target);mmStatsQueue.push(e.target);}}mmStatsDrain();});cards.forEach(c=>mmStatsObserver.observe(c));}
+let mmStatsObserver=null,mmStatsQueue=[],mmStatsBusy=false,mmStatsGeneration=0;
+function mmStatsCardLive(card,generation){return generation===mmStatsGeneration&&card.isConnected&&$('mineView').classList.contains('show');}
+async function mmStatsDrain(){
+    if(mmStatsBusy)return;
+    mmStatsBusy=true;
+    try{
+        while(mmStatsQueue.length){
+            const {cards,generation}=mmStatsQueue.shift();
+            const live=cards.filter(card=>mmStatsCardLive(card,generation));
+            if(!live.length)continue;
+            try{
+                const r=await apiFetch('/api/my-listings/stats',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({listing_ids:live.map(card=>card.dataset.id)})});
+                if(!r.ok)throw new Error('stats_failed');
+                const d=await r.json();
+                if(!Array.isArray(d.items))throw new Error('stats_invalid');
+                const byId=new Map(d.items.map(item=>[String(item.listing_id),item]));
+                for(const card of live){
+                    if(!mmStatsCardLive(card,generation))continue;
+                    const box=card.querySelector('[data-seller-stats]'),item=byId.get(String(card.dataset.id));
+                    if(box&&item){box.innerHTML=mmStatsMarkup(item);box.removeAttribute('title');}
+                }
+            }catch(_){
+                for(const card of live){
+                    if(!mmStatsCardLive(card,generation))continue;
+                    const box=card.querySelector('[data-seller-stats]');
+                    if(box)box.title=({ru:'Не удалось загрузить',en:'Unable to load',ka:'ჩატვირთვა ვერ მოხერხდა',uk:'Не вдалося завантажити'})[state.lang]||'Unable to load';
+                }
+            }
+        }
+    }finally{mmStatsBusy=false;}
+}
+function mmObserveStats(){
+    const generation=++mmStatsGeneration;
+    if(mmStatsObserver)mmStatsObserver.disconnect();
+    mmStatsObserver=null;mmStatsQueue=[];
+    const cards=Array.from(document.querySelectorAll('#mineList .mine-card'));
+    const groups=[],byCard=new Map(),queued=new Set();
+    for(let i=0;i<cards.length;i+=20){const group=cards.slice(i,i+20);groups.push(group);group.forEach(card=>byCard.set(card,group));}
+    const enqueue=group=>{if(!group||queued.has(group)||generation!==mmStatsGeneration)return;queued.add(group);mmStatsQueue.push({cards:group,generation});};
+    if(typeof IntersectionObserver==='undefined'){groups.forEach(enqueue);mmStatsDrain();return;}
+    mmStatsObserver=new IntersectionObserver(entries=>{
+        if(generation!==mmStatsGeneration)return;
+        for(const e of entries){if(!e.isIntersecting)continue;const group=byCard.get(e.target);if(!group)continue;enqueue(group);group.forEach(card=>mmStatsObserver.unobserve(card));}
+        mmStatsDrain();
+    });
+    cards.forEach(card=>mmStatsObserver.observe(card));
+}
 
 async function loadMine(){const seq=++mineRequestSeq;setActiveNav('mine');showView('mineView');const list=$('mineList');mmMineTabsRefresh();if(mmMineRenderedTab!==mmMineTab){pauseMineThumbnails();list.innerHTML='';mmMineRenderedTab=mmMineTab;}const hadCards=!!list.querySelector('.mine-card');if(!hadCards)list.innerHTML='<div class="empty">'+t('my_loading')+'</div>';try{const r=await apiFetch('/api/my-listings?tab='+encodeURIComponent(mmMineTab));if(seq!==mineRequestSeq)return;if(r.status===401){pauseMineThumbnails();list.innerHTML=`<div class="empty">${t('login_telegram')}</div>`;mineLoadedAt=0;return}if(!r.ok)throw 0;const data=await r.json();if(seq!==mineRequestSeq)return;const scrollY=window.scrollY;const nextItems=data.items||[];mineDetailPreviewCache=new Map(nextItems.map(x=>[String(x.id),x]));mineLoadedAt=Date.now();if(!nextItems.length){pauseMineThumbnails();list.innerHTML=`<div class="empty">${mmMineEmpty()}</div>`;return}const nextMarkup=nextItems.map(mineCard).join('');if(list.innerHTML!==nextMarkup){pauseMineThumbnails();list.innerHTML=nextMarkup;}resumeMineThumbnails();mmObserveStats();document.querySelectorAll('#mineList .mine-card').forEach(card=>{const id=card.dataset.id;card.querySelectorAll('[data-action]').forEach(btn=>btn.onclick=e=>{e.stopPropagation();const a=btn.dataset.action;if(a==='open')openDetail(id);if(a==='edit')openEdit(id);if(a==='renew')renewMine(id);if(a==='unpublish')unpublishMine(id);if(a==='sold')mmCompleteMine(id,btn);if(a==='republish')republishMine(id);if(a==='delete')deleteMine(id)})});if(hadCards&&$('mineView').classList.contains('show'))window.scrollTo(0,scrollY)}catch(e){if(seq!==mineRequestSeq)return;if(!hadCards)list.innerHTML=`<div class="empty">${t('my_fail')}</div>`;else toast(t('my_fail'))}}
 async function openEdit(id){try{const r=await apiFetch('/api/my-listing/'+encodeURIComponent(id));if(!r.ok)throw 0;const x=await r.json();const districtChoices=(String(x.city_slug||'batumi').toLowerCase()==='tbilisi'?[['vake','Ваке'],['saburtalo','Сабуртало'],['vera','Вера'],['mtatsminda','Мтацминда'],['didube','Дидубе'],['gldani','Глдани'],['isani','Исани'],['samgori','Самгори'],['dighomi','Дигоми']]:[['old_batumi','Старый Батуми'],['new_boulevard','Новый Бульвар'],['khimshiashvili','Химшиашвили'],['bagrationi','Багратиони'],['angisa','Ангиса'],['airport','Аэропорт'],['gonio','Гонио'],['kvariati','Квариати'],['makhinjauri','Махинджаури']]);showView('mineView');if(String(x.status||'').toLowerCase()==='published'){$('mineList').innerHTML=`<div class="edit-panel"><div class="edit-title">✏️ Редактирование объявления</div><p style="font-size:14px;color:#657184;margin:8px 0 16px">Цена и телефон обновляются сразу. Изменённое описание отправляется на проверку; до одобрения покупатели видят прежний текст. Фотографии — через поддержку.</p><div class="edit-field"><label>${t('price')}</label><input id="editPrice" style="font-size:16px" inputmode="decimal" value="${esc(String(x.price??'').replace(/\.0+$/,'').replace(/\B(?=(\d{3})+(?!\d))/g,' '))}"></div>${isRental(x)?rentSelect('editRentPeriod',rentPeriod(x),!!rentPeriod(x)):''}<div class="edit-field"><label>${t('currency')}</label><select id="editCurrency" style="font-size:16px"><option value="USD" ${String(x.currency).toUpperCase()==='USD'?'selected':''}>USD ($)</option><option value="GEL" ${String(x.currency).toUpperCase()==='GEL'?'selected':''}>GEL (₾)</option></select></div><div class="edit-field"><label>Телефон (необязательно)</label><input id="editPhone" style="font-size:16px" inputmode="tel" autocomplete="tel" placeholder="+995 5XX XX XX XX" value="${esc(x.phone||'')}"></div><div class="edit-field"><label>Описание · после проверки</label><textarea id="editProposedDescription" style="font-size:16px;min-height:110px">${esc(x.description||'')}</textarea><small style="display:block;color:#64748b;margin-top:6px">Если изменишь текст, он отправится на модерацию. Текущий текст останется опубликованным.</small></div><div class="edit-actions"><button class="edit-cancel" id="editCancel">${t('cancel')}</button><button class="edit-save" id="editSave">${t('save')}</button></div></div>`;$('editCancel').onclick=loadMine;$('editSave').onclick=async()=>{const btn=$('editSave');const phone=String($('editPhone').value||'').replace(/[\s()\-]/g,'');if(phone&&!/^\+9955\d{8}$/.test(phone)){toast('Телефон: +995 и 9 цифр');return;}btn.disabled=true;btn.textContent=t('loading');try{const rr=await apiFetch('/api/my-listing/'+encodeURIComponent(id),{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({price:$('editPrice').value.replace(/\s/g,''),currency:$('editCurrency').value,phone,...($('editRentPeriod')?.value?{rent_period:$('editRentPeriod').value}:{})})});if(!rr.ok){const er=await rr.json().catch(()=>({}));throw new Error(er.detail||er.error||'save_failed')}const proposed=$('editProposedDescription').value.trim();if(proposed!==String(x.description||'').trim()){const pr=await apiFetch('/api/my-listing/'+encodeURIComponent(id)+'/description-change',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({description:proposed})});if(!pr.ok){const pe=await pr.json().catch(()=>({}));toast(t(pe.error==='already_pending'?'owner_edit_pending':'owner_edit_description_failed'));return;}toast(t('owner_edit_description_sent'));}else{toast(t('save_ok'));}await loadMine()}catch(e){toast(e.message&&e.message!=='save_failed'?e.message:t('save_fail'))}finally{btn.disabled=false;btn.textContent=t('save')}};return;}$('mineList').innerHTML=`<div class="edit-panel"><div class="edit-title">✏️ ${t('edit')}</div><div class="edit-field"><label>${t('description')}</label><textarea id="editDescription">${esc(x.description||'')}</textarea></div><div class="edit-field"><label>${t('price')}</label><input id="editPrice" inputmode="decimal" value="${esc(x.price||'')}"></div>${isRental(x)?rentSelect('editRentPeriod',rentPeriod(x),!!rentPeriod(x)):''}<div class="edit-field"><label>${t('currency')}</label><select id="editCurrency">${!['USD','GEL'].includes(String(x.currency||'').toUpperCase())?'<option value="" selected disabled>Выберите валюту</option>':''}<option value="USD" ${String(x.currency).toUpperCase()==='USD'?'selected':''}>USD ($)</option><option value="GEL" ${String(x.currency).toUpperCase()==='GEL'?'selected':''}>GEL (₾)</option></select></div><div class="edit-field"><label>${t('address')}</label><input id="editAddress" value="${esc(x.address||'')}"></div>${x.category_key==='realestate'?`<div class="edit-field"><label>${t('district')}</label><select id="editDistrictKey"><option value="">Не указывать район</option>${districtChoices.map(([v,l])=>`<option value="${v}" ${String(x.district_key||'')===v?'selected':''}>${l}</option>`).join('')}</select></div>`:''}<div class="edit-field"><label>${t('phone')}</label><input id="editPhone" inputmode="tel" autocomplete="tel" placeholder="+995 XXX XX XX XX" value="${esc(x.phone||'')}"><small style="display:block;color:#778197;margin-top:6px">Формат Грузии: +995 и 9 цифр. Пример: +995 XXX XX XX XX</small></div><div class="edit-field"><label>${t('whatsapp')}</label><input id="editWhatsapp" value="${esc(x.whatsapp||'')}"></div><div class="edit-field"><label>${t('telegram')}</label><input id="editTelegram" value="${esc(x.telegram||'')}"></div><div class="edit-actions"><button class="edit-cancel" id="editCancel">${t('cancel')}</button><button class="edit-save" id="editSave">${t('save')}</button></div></div>`;$('editCancel').onclick=loadMine;$('editSave').onclick=async()=>{const rawPhone=String($('editPhone').value||'').trim();if(rawPhone){const compactPhone=rawPhone.replace(/[\s()\-]/g,'');if(!/^\+9955\d{8}$/.test(compactPhone)){toast('Телефон: формат +995 и 9 цифр. Пример: +995 XXX XX XX XX');return;}$('editPhone').value=compactPhone;}const payload={...($('editRentPeriod')?.value?{rent_period:$('editRentPeriod').value}:{}),description:$('editDescription').value,price:$('editPrice').value,currency:$('editCurrency').value,address:$('editAddress').value,phone:$('editPhone').value,whatsapp:$('editWhatsapp').value,telegram:$('editTelegram').value,...(document.getElementById('editDistrictKey')?{district_key:$('editDistrictKey').value}:{})};$('editSave').disabled=true;$('editSave').textContent=t('loading');try{const rr=await apiFetch('/api/my-listing/'+encodeURIComponent(id),{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});if(!rr.ok){const er=await rr.json().catch(()=>({}));throw new Error(er.detail||er.error||'save_failed')}toast(t('save_ok'));await loadMine()}catch(e){toast(e.message && e.message!=='save_failed'?e.message:t('save_fail'));$('editSave').disabled=false;$('editSave').textContent=t('save')}}}catch(e){toast(t('edit_fail'))}}
@@ -19589,6 +19633,40 @@ def mini_app_owned_stats(listing_id):
     jobs = {kind: LISTING_READ_EXECUTOR.submit(_supabase_exact_count, "mm_analytics_events", dict(base, event_type=f"eq.{kind}")) for kind in ("listing_view", "phone_click", "telegram_click")}
     jobs["favorites"] = LISTING_READ_EXECUTOR.submit(_supabase_exact_count, "favorites", {"listing_id": f"eq.{listing_id}", "user_id": f"neq.{uid}"})
     return jsonify({key: job.result() for key, job in jobs.items()})
+
+
+@app.post("/api/my-listings/stats")
+def mini_app_owned_stats_batch():
+    """Fetch exact seller counters for up to 20 owned listings in one RPC."""
+    user = _mini_app_authenticated_user()
+    if not user:
+        return jsonify({"error": "invalid_init_data"}), 401
+    body = request.get_json(silent=True)
+    raw = body.get("listing_ids") if isinstance(body, dict) else None
+    if not isinstance(raw, list) or not 1 <= len(raw) <= 20:
+        return jsonify({"error": "invalid_listing_ids"}), 400
+    ids = []
+    for value in raw:
+        if type(value) not in (str, int) or not re.fullmatch(r"[0-9]{1,19}", str(value)):
+            return jsonify({"error": "invalid_listing_ids"}), 400
+        listing_id = int(value)
+        if not 0 < listing_id <= 9223372036854775807:
+            return jsonify({"error": "invalid_listing_ids"}), 400
+        if listing_id not in ids:
+            ids.append(listing_id)
+    guard = _mm_rate_limit_guard("seller_stats", user.get("id"), 30, 60)
+    if guard:
+        return guard
+    started = time.perf_counter()
+    rows = supabase_request("POST", "rpc/mm_seller_stats_batch", payload={
+        "p_telegram_id": int(user["id"]), "p_listing_ids": ids,
+    })
+    if not isinstance(rows, list):
+        return jsonify({"error": "db_unavailable"}), 503
+    print(f"PERF seller_stats_batch ms={(time.perf_counter()-started)*1000:.1f} requested={len(ids)} returned={len(rows)}", flush=True)
+    response = jsonify({"items": rows})
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @app.post("/api/my-listing/<int:listing_id>/description-change")
