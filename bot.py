@@ -20840,13 +20840,16 @@ def mini_app_auto_options():
 
 
 _MM_CURRENCY_DISPLAY_RATE_CACHE = {"value": None, "checked_at": 0.0}
+_MM_CURRENCY_DISPLAY_RATE_LOCK = threading.Lock()
+_MM_CURRENCY_DISPLAY_RATE_FUTURE = None
 
-def _mm_usd_to_gel_display_rate():
-    """Read the existing USD/GEL reference rate without changing stored listing prices."""
+
+def _mm_read_usd_to_gel_display_rate():
+    """Refresh the display reference rate; never modify stored listing prices."""
+    started = time.perf_counter()
     now = time.monotonic()
-    cached = _MM_CURRENCY_DISPLAY_RATE_CACHE.get("value")
-    if cached and now - float(_MM_CURRENCY_DISPLAY_RATE_CACHE.get("checked_at") or 0) < 300:
-        return cached
+    # Preserve the existing last-resort display fallback and 300-second TTL.
+    rate = 2.59
     try:
         rows = supabase_request(
             "GET",
@@ -20854,16 +20857,33 @@ def _mm_usd_to_gel_display_rate():
             params={"select": "currency,gel_per_unit", "currency": "eq.USD", "limit": "1"},
         )
         if isinstance(rows, list) and rows:
-            rate = float(rows[0].get("gel_per_unit"))
-            if rate > 0:
-                _MM_CURRENCY_DISPLAY_RATE_CACHE.update({"value": rate, "checked_at": now})
-                return rate
+            candidate = float(rows[0].get("gel_per_unit"))
+            if candidate > 0:
+                rate = candidate
     except (TypeError, ValueError, AttributeError):
         pass
-    # Last-resort display fallback only; this does not write to Supabase or alter price_usd.
-    fallback = 2.59
-    _MM_CURRENCY_DISPLAY_RATE_CACHE.update({"value": fallback, "checked_at": now})
-    return fallback
+    with _MM_CURRENCY_DISPLAY_RATE_LOCK:
+        _MM_CURRENCY_DISPLAY_RATE_CACHE.update({"value": rate, "checked_at": now})
+    print(f"PERF listings_phase=currency_rate_read ms={(time.perf_counter() - started) * 1000:.1f}")
+    return rate
+
+
+def _mm_start_display_rate_read():
+    """Return a fresh cached value or share one refresh per process (PERF-16)."""
+    global _MM_CURRENCY_DISPLAY_RATE_FUTURE
+    with _MM_CURRENCY_DISPLAY_RATE_LOCK:
+        cached = _MM_CURRENCY_DISPLAY_RATE_CACHE.get("value")
+        if cached and time.monotonic() - float(_MM_CURRENCY_DISPLAY_RATE_CACHE.get("checked_at") or 0) < 300:
+            return cached, None
+        if _MM_CURRENCY_DISPLAY_RATE_FUTURE is None or _MM_CURRENCY_DISPLAY_RATE_FUTURE.done():
+            _MM_CURRENCY_DISPLAY_RATE_FUTURE = LISTING_READ_EXECUTOR.submit(_mm_read_usd_to_gel_display_rate)
+        return None, _MM_CURRENCY_DISPLAY_RATE_FUTURE
+
+
+def _mm_usd_to_gel_display_rate():
+    """Read the existing display rate; callers share an in-flight refresh."""
+    cached, future = _mm_start_display_rate_read()
+    return future.result() if future is not None else cached
 
 
 @app.get("/api/listings")
@@ -20939,6 +20959,11 @@ def mini_app_listings():
         category_id = _supabase_category_id(category)
         if not category_id:
             return jsonify({"items":[],"has_next":False,"total_hint":0})
+
+    # PERF-16: the global display rate is independent of catalog contents.
+    # Start a single shared refresh before catalog/ranking reads, never wait
+    # under the currency cache lock, and keep the actual rate in the response.
+    _, currency_future = _mm_start_display_rate_read()
 
     cursor_requested = str(request.args.get("cursor_mode", "")).strip() == "1"
     cursor_filter_names = (
@@ -21900,8 +21925,9 @@ def mini_app_listings():
     # Measure the currency lookup and JSON construction separately, then log
     # the complete handler duration for comparison with earlier releases.
     _perf_currency_started = time.perf_counter()
-    _perf_display_rate = _mm_usd_to_gel_display_rate()
-    print(f"PERF listings_phase=currency_rate ms={(time.perf_counter() - _perf_currency_started) * 1000:.1f}")
+    # If the cache was fresh at the start, recheck its TTL at response time.
+    _perf_display_rate = currency_future.result() if currency_future is not None else _mm_usd_to_gel_display_rate()
+    print(f"PERF listings_phase=currency_rate ms={(time.perf_counter() - _perf_currency_started) * 1000:.1f} parallel={int(currency_future is not None)}")
     _perf_json_started = time.perf_counter()
     response = jsonify({
         "items":items,
