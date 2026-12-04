@@ -20886,6 +20886,44 @@ def _mm_usd_to_gel_display_rate():
     return future.result() if future is not None else cached
 
 
+# PERF-17: versioned read-only RPC. Legacy ranking/card reads remain available
+# for safe rolling deployments and unexpected response/schema failures.
+def _mm_read_home_ranking(payload):
+    if os.environ.get("MM_POPULAR_CARDS_RPC_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"}:
+        started = time.perf_counter()
+        ranking = supabase_request("POST", "rpc/mm_popular_listings_with_cards_v1", payload=payload)
+        cards = {}
+        required = {"id", "title", "description", "price", "currency", "price_usd", "address", "metadata", "phone", "channel_url", "created_at", "category_id", "city_id", "status", "expires_at"}
+        try:
+            if not isinstance(ranking, list) or len(ranking) > 15:
+                raise ValueError("invalid ranking")
+            seen = set()
+            for entry in ranking:
+                if not isinstance(entry, dict) or "listing" not in entry:
+                    raise ValueError("invalid ranking entry")
+                lid = entry.get("listing_id")
+                if type(lid) is not int or lid <= 0 or lid in seen:
+                    raise ValueError("invalid ranking id")
+                seen.add(lid)
+                card = entry["listing"]
+                if card is None:
+                    continue
+                if not isinstance(card, dict) or not required.issubset(card) or card["id"] != lid:
+                    raise ValueError("invalid card")
+                if card["status"] != "published" or card["city_id"] is None or (payload.get("p_city_ids") is not None and card["city_id"] not in payload["p_city_ids"]):
+                    raise ValueError("invalid card visibility")
+                expires = datetime.fromisoformat(str(card["expires_at"]).replace("Z", "+00:00"))
+                if expires.tzinfo is None:
+                    raise ValueError("invalid card expiry")
+                if expires > datetime.now(timezone.utc):
+                    cards[lid] = card
+            print(f"PERF listings_phase=popular_cards_read ms={(time.perf_counter() - started) * 1000:.1f} mode=combined ranked={len(ranking)} cards={len(cards)}")
+            return ranking, cards
+        except (ValueError, TypeError, KeyError, OverflowError):
+            print(f"PERF listings_phase=popular_cards_read ms={(time.perf_counter() - started) * 1000:.1f} mode=fallback")
+    return supabase_request("POST", "rpc/mm_popular_listings", payload=payload), None
+
+
 @app.get("/api/listings")
 def mini_app_listings():
     _perf_started = time.perf_counter()
@@ -20996,7 +21034,7 @@ def mini_app_listings():
     ranking_payload = {"p_city_ids": selected_city_ids or ([int(city_id)] if city_id else None)} if home_ranking_needed else None
     if cursor_mode_active and home_ranking_needed:
         ranking_future = LISTING_READ_EXECUTOR.submit(
-            supabase_request, "POST", "rpc/mm_popular_listings", payload=ranking_payload
+            _mm_read_home_ranking, ranking_payload
         )
 
     if cursor_mode_active:
@@ -21775,16 +21813,17 @@ def mini_app_listings():
     catalog_ids = [int(row["id"]) for row in rows]
     if home_ranking_needed:
         _ranking_wait_started = time.perf_counter()
-        ranking = ranking_future.result() if ranking_future is not None else supabase_request(
-            "POST", "rpc/mm_popular_listings", payload=ranking_payload
-        )
+        ranking, ranking_cards = ranking_future.result() if ranking_future is not None else _mm_read_home_ranking(ranking_payload)
         print(f"PERF listings_phase=popular_wait ms={(time.perf_counter() - _ranking_wait_started) * 1000:.1f} parallel={int(ranking_future is not None)}")
         if isinstance(ranking, list):
             popular_ids = [int(r["listing_id"]) for r in ranking[:15] if r.get("listing_id") is not None]
         missing = [lid for lid in popular_ids if lid not in catalog_ids]
-        # PERF-14: diagnostics only; measure the supplemental listing read.
+        # PERF-17: use the same ranked snapshot; catalog rows take precedence.
+        # A null card is intentional (expired or outside the visibility filter).
         _perf_popular_extra_started = time.perf_counter()
-        if missing:
+        if missing and ranking_cards is not None:
+            rows = list(rows) + [ranking_cards[lid] for lid in missing if lid in ranking_cards]
+        elif missing:
             extra_params = {
                 "select": "id,title,description,price,currency,price_usd,address,metadata,phone,channel_url,created_at,category_id,city_id,status,expires_at",
                 "id": "in.(" + ",".join(map(str, missing)) + ")",
@@ -21799,7 +21838,7 @@ def mini_app_listings():
             extra_rows = supabase_request("GET", "listings", params=extra_params)
             if isinstance(extra_rows, list):
                 rows = list(rows) + extra_rows
-        print(f"PERF listings_phase=popular_extra ms={(time.perf_counter() - _perf_popular_extra_started) * 1000:.1f} requested={len(missing)} added={len(rows) - len(catalog_ids)}")
+        print(f"PERF listings_phase=popular_extra ms={(time.perf_counter() - _perf_popular_extra_started) * 1000:.1f} requested={len(missing)} added={len(rows) - len(catalog_ids)} mode={'combined' if ranking_cards is not None else 'legacy'}")
 
     # Photos and favorite state are independent Supabase reads. Start the photo
     # query now so it can run while Telegram authentication/favorites are checked.
