@@ -21757,6 +21757,8 @@ def mini_app_listings():
         if isinstance(ranking, list):
             popular_ids = [int(r["listing_id"]) for r in ranking[:15] if r.get("listing_id") is not None]
         missing = [lid for lid in popular_ids if lid not in catalog_ids]
+        # PERF-14: diagnostics only; measure the supplemental listing read.
+        _perf_popular_extra_started = time.perf_counter()
         if missing:
             extra_params = {
                 "select": "id,title,description,price,currency,price_usd,address,metadata,phone,channel_url,created_at,category_id,city_id,status,expires_at",
@@ -21772,6 +21774,7 @@ def mini_app_listings():
             extra_rows = supabase_request("GET", "listings", params=extra_params)
             if isinstance(extra_rows, list):
                 rows = list(rows) + extra_rows
+        print(f"PERF listings_phase=popular_extra ms={(time.perf_counter() - _perf_popular_extra_started) * 1000:.1f} requested={len(missing)} added={len(rows) - len(catalog_ids)}")
 
     # Photos and favorite state are independent Supabase reads. Start the photo
     # query now so it can run while Telegram authentication/favorites are checked.
@@ -21849,6 +21852,7 @@ def mini_app_listings():
         item["photos"] = photos_by_listing.get(row.get("id"), [])
         items.append(item)
     print(f"PERF listings_phase=attach_photos ms={(time.perf_counter() - _perf_phase_started) * 1000:.1f} rows={len(rows)}")
+    _perf_details_started = time.perf_counter()
     for item in items:
         item["is_favorite"] = int(item.get("id", 0)) in favorite_ids
     for idx, item in enumerate(items):
@@ -21875,12 +21879,24 @@ def mini_app_listings():
         _strip_public_listing_fields(item)
         _strip_listing_contact_fields(item)
 
+    print(f"PERF listings_phase=item_details ms={(time.perf_counter() - _perf_details_started) * 1000:.1f} rows={len(items)}")
+    _perf_price_drops_started = time.perf_counter()
     _mm_attach_price_drops(items)
+    print(f"PERF listings_phase=price_drops ms={(time.perf_counter() - _perf_price_drops_started) * 1000:.1f} rows={len(items)}")
+    _perf_response_items_started = time.perf_counter()
     items_by_id = {int(item["id"]): item for item in items}
     popular_items = [items_by_id[lid] for lid in popular_ids if lid in items_by_id]
     items = [items_by_id[lid] for lid in catalog_ids if lid in items_by_id]
+    print(f"PERF listings_phase=response_items ms={(time.perf_counter() - _perf_response_items_started) * 1000:.1f}")
     _perf_elapsed_ms = (time.perf_counter() - _perf_started) * 1000
     print(f"PERF listings_api ms={_perf_elapsed_ms:.1f} items={len(items)} city={city} category={category or 'all'} cursor={int(cursor_mode_active)}")
+    # Keep the existing listings_api metric and Server-Timing semantics.
+    # Measure the currency lookup and JSON construction separately, then log
+    # the complete handler duration for comparison with earlier releases.
+    _perf_currency_started = time.perf_counter()
+    _perf_display_rate = _mm_usd_to_gel_display_rate()
+    print(f"PERF listings_phase=currency_rate ms={(time.perf_counter() - _perf_currency_started) * 1000:.1f}")
+    _perf_json_started = time.perf_counter()
     response = jsonify({
         "items":items,
         "popular_items": popular_items,
@@ -21888,9 +21904,11 @@ def mini_app_listings():
         "total_hint":per_page * (page + 1) + (1 if has_next else 0),
         "cursor_mode": cursor_mode_active,
         "next_cursor_id": next_cursor_id,
-        "usd_to_gel": _mm_usd_to_gel_display_rate(),
+        "usd_to_gel": _perf_display_rate,
     })
+    print(f"PERF listings_phase=json_response ms={(time.perf_counter() - _perf_json_started) * 1000:.1f}")
     response.headers["Server-Timing"] = f"app;dur={_perf_elapsed_ms:.1f}"
+    print(f"PERF listings_api_total ms={(time.perf_counter() - _perf_started) * 1000:.1f} items={len(items)} city={city} category={category or 'all'} cursor={int(cursor_mode_active)}")
     return response
 
 
