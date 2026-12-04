@@ -13471,7 +13471,13 @@ function rentSelect(id,value='',required=false){return `<div class="mm-post-fiel
 function bindPriceToggle(el){if(!el||el.dataset.mmPriceBound==='1')return;el.dataset.mmPriceBound='1';el.setAttribute('role','button');el.setAttribute('tabindex','0');el.setAttribute('aria-label','Переключить валюту отображения цены');el.style.cursor='pointer';const toggle=e=>{if(e){e.preventDefault();e.stopPropagation()}state.currencyDisplay=state.currencyDisplay==='USD'?'GEL':'USD';localStorage.setItem('mm_currency_display',state.currencyDisplay);mmRecentRefresh();document.querySelectorAll('[data-mm-price-toggle]').forEach(node=>{node.innerHTML=mmPriceDisplay(node.dataset.price,node.dataset.currency,node.dataset.priceUsd,node.dataset.rentPeriod,node.dataset.oldPrice,node.dataset.dropPercent,node.dataset.dropCreated,node.dataset.dropDetail==='1')});};el.addEventListener('click',toggle);el.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){toggle(e)}})}
 function mmPriceDisplay(v,c,u,period,old,pct,created,detail){const base=money(v,c,u)+rentSuffix(period);const n=Number(pct);if(!old||!Number.isFinite(n)||n<=0||!created||Date.now()-Date.parse(created)>604800000)return base;const label=({ru:'Цена снижена',en:'Price reduced',ka:'ფასი შემცირდა',uk:'Ціну знижено'}[state.lang]||'Price reduced');const percent=n.toLocaleString(state.lang==='uk'?'uk-UA':state.lang==='ka'?'ka-GE':state.lang==='ru'?'ru-RU':'en-US',{maximumFractionDigits:1});return `<span style="display:flex;flex-direction:column;align-items:flex-start;gap:3px;min-width:0"><s style="font-size:12px;font-weight:500;color:#64748b">${money(old,c,null)}</s><span style="display:flex;align-items:center;flex-wrap:wrap;gap:5px">${base}<span style="font-size:11px;line-height:1.4;font-weight:700;color:#15803d;background:#dcfce7;border-radius:6px;padding:2px 5px">−${n<0.05?'&lt;0.1':percent}%</span></span>${detail?`<span style="font-size:12px;font-weight:500;color:#15803d">${label}</span>`:''}</span>`}
 function priceMarkup(x,cls){const d=x.price_drop||{};return `<div class="${cls}" data-mm-price-toggle data-rent-period="${rentPeriod(x)}" data-price="${esc(x.price)}" data-currency="${esc(x.currency||'')}" data-price-usd="${esc(x.price_usd??'')}" data-old-price="${esc(d.old||'')}" data-drop-percent="${esc(d.percent??'')}" data-drop-created="${esc(d.created_at||'')}" data-drop-detail="${cls==='detail-price'?'1':'0'}">${mmPriceDisplay(x.price,x.currency,x.price_usd,rentPeriod(x),d.old,d.percent,d.created_at,cls==='detail-price')}</div>`}
-function apiFetch(url,options={}){const headers=new Headers(options.headers||{});const init=tgInit();if(init)headers.set('X-Telegram-Init-Data',init);return fetch(url,{...options,headers})}
+function apiFetch(url,options={}){const headers=new Headers(options.headers||{});const init=tgInit();if(init)headers.set('X-Telegram-Init-Data',init);
+ // UI-NAV-01: invalidate a detached Home snapshot on catalog/favorite mutations.
+ const method=String(options.method||'GET').toUpperCase();
+ const changesCatalog=method!=='GET'&&method!=='HEAD'&&(/^\/api\/(?:favorite\/|my-listing\/|listing-submit(?:$|\?))/.test(String(url)));
+ if(!changesCatalog)return fetch(url,{...options,headers});
+ mmNavMutationStart();try{return fetch(url,{...options,headers}).finally(mmNavMutationEnd)}catch(e){mmNavMutationEnd();throw e}
+}
 function setActiveNav(name){document.querySelectorAll('.nav').forEach(b=>b.classList.toggle('active',b.dataset.nav===name));}
 function navTap(button){document.querySelectorAll('.nav').forEach(b=>b.classList.remove('tap'));button.classList.add('tap');setTimeout(()=>button.classList.remove('tap'),180)}
 function hideViews(){$('listingPostView')?.classList.remove('show');if($('listingPostView'))$('listingPostView').hidden=true;['homeView','detailView','favoritesView','mineView','profileView'].forEach(id=>$(id).classList.remove('show'));document.body.classList.remove('mm-seller-view-open');$('homeView').style.display='none'}
@@ -14143,6 +14149,35 @@ function bindBestCards(){document.querySelectorAll('#bestRow [data-mm-price-togg
 async function mmLoadSimilar(x,seq){if(x.owner_view)return;const host=$('detailContent');try{const r=await apiFetch('/api/listing/'+encodeURIComponent(x.id)+'/similar',{priority:'low'});if(!r.ok)return;const data=await r.json();if(seq!==detailOpenSequence||currentDetailData!==x||!$('detailView').classList.contains('show')||!Array.isArray(data.items)||!data.items.length)return;const section=document.createElement('section');section.className='best-section';section.id='mmSimilarSection';section.innerHTML='<div class="section-head"><h2>'+esc(({ru:'Похожие объявления',en:'Similar listings',ka:'მსგავსი განცხადებები',uk:'Схожі оголошення'})[state.lang]||'Similar listings')+'</h2></div><div class="best-row">'+data.items.map(bestCard).join('')+'</div>';host.appendChild(section);section.querySelectorAll('[data-mm-price-toggle]').forEach(bindPriceToggle);section.querySelectorAll('[data-best-id]').forEach(el=>el.onclick=()=>openDetail(el.dataset.bestId,true));section.querySelectorAll('[data-fav]').forEach(btn=>btn.onclick=e=>{e.stopPropagation();toggleFavorite(btn.dataset.fav,btn)});}catch(e){/* Optional recommendations must not interrupt detail view. */}}
 // OPT-HOME-01: retain existing card nodes while a matching catalog refreshes.
 const mmHomeCardMeta=new WeakMap();
+// UI-NAV-01: one in-memory, first-page Home snapshot; never persist private cards.
+// Reuse actual nodes (including decoded images), then reconcile a fresh server response.
+const MM_NAV_HOME_MAX_AGE=120000;
+let mmNavHomeRendered=null,mmNavHomeSnapshot=null,mmNavMutationEpoch=0,mmNavMutations=0;
+function mmNavInvalidateHome(){mmNavHomeRendered=null;mmNavHomeSnapshot=null;mmNavMutationEpoch++}
+function mmNavMutationStart(){mmNavMutations++;mmNavInvalidateHome()}
+function mmNavMutationEnd(){mmNavMutations=Math.max(0,mmNavMutations-1);mmNavInvalidateHome()}
+function mmNavHomeContext(){return JSON.stringify([tgInit()||'',state.lang,state.currencyDisplay,state.currencyRate])}
+function mmNavSaveHome(){
+ const meta=mmNavHomeRendered;
+ if(!meta||meta.key!==state.catalogRenderedKey)return;
+ mmNavHomeRendered=null;
+ if(mmNavMutations||meta.context!==mmNavHomeContext()||Date.now()-meta.at>MM_NAV_HOME_MAX_AGE){mmNavHomeSnapshot=null;return}
+ const list=$('list'),best=$('bestRow');
+ const cards=Array.from(list.children).filter(el=>el.matches('article[data-id]')).slice(0,20);
+ const nodes=cards.length?cards:Array.from(list.children).filter(el=>el.classList.contains('empty')).slice(0,1);
+ if(!nodes.length){mmNavHomeSnapshot=null;return}
+ mmNavHomeSnapshot={...meta,nodes,best:Array.from(best.children).slice(0,15),bestScroll:best.scrollLeft,
+  count:cards.length,hasNext:state.page>0||state.catalogHasNext,cursor:state.cursorIds[1]??null};
+}
+function mmNavRestoreHome(scopeKey){
+ const saved=mmNavHomeSnapshot;mmNavHomeSnapshot=null;
+ if(!saved||mmNavMutations||saved.key!==scopeKey||saved.context!==mmNavHomeContext()||Date.now()-saved.at>MM_NAV_HOME_MAX_AGE)return false;
+ $('list').replaceChildren(...saved.nodes);$('bestRow').replaceChildren(...saved.best);
+ $('bestSection').style.display=saved.best.length?'block':'none';$('bestRow').scrollLeft=saved.bestScroll;
+ state.catalogRenderedKey=scopeKey;state.page=0;state.cursorIds=[null,saved.cursor];state.catalogLoadedQ='';state.catalogHasNext=!!saved.hasNext;
+ $('pager').style.display=state.catalogHasNext?'flex':'none';$('pageLabel').textContent=mmMoreText('count')+' '+saved.count;$('resultsCount').textContent=String(saved.count);
+ bindCards();bindBestCards();mmNavHomeRendered={key:saved.key,context:saved.context,at:saved.at};return true;
+}
 function mmHomeReconcile(row,entries){
  const previous=new Map(Array.from(row.children).map(node=>[mmHomeCardMeta.get(node)?.key,node]));
  const wanted=[];const keys=new Set();
@@ -14187,15 +14222,22 @@ async function load(reset=true){
  if(requestCategory)Object.entries(requestFilters).forEach(([k,v])=>{if(String(v||'').trim())p.set(k,String(v).trim())});
  const scope=new URLSearchParams(p);scope.set('page','0');scope.delete('cursor_id');scope.sort();
  const scopeKey=scope.toString()+'|'+state.lang,requestKey=p.toString()+'|'+state.lang;
- const preserve=reset&&state.catalogRenderedKey===scopeKey;
+ let preserve=reset&&state.catalogRenderedKey===scopeKey;
  if(state.listingsPendingKey===requestKey&&state.listingsAbortController&&!state.listingsAbortController.signal.aborted)return;
- if(reset){mmRecentRefresh();if(!preserve){state.catalogRenderedKey=null;state.page=0;state.cursorIds=[null];state.catalogHasNext=false;$('pager').style.display='none';$('list').replaceChildren();renderBestListings([])}}
+ const isHome=!requestCategory&&!requestQ&&requestSort==='new';
+ const mutationEpoch=mmNavMutationEpoch;
+ let restoredHome=false;
+ if(reset){mmRecentRefresh();if(!preserve){
+  mmNavSaveHome();
+  if(isHome){restoredHome=mmNavRestoreHome(scopeKey);preserve=restoredHome}
+  if(!preserve){state.catalogRenderedKey=null;state.page=0;state.cursorIds=[null];state.catalogHasNext=false;$('pager').style.display='none';$('list').replaceChildren();renderBestListings([])}
+ }}
  const requestId=state.loadRequestId=(state.loadRequestId||0)+1;
  state.loading=true;$('nextBtn').disabled=true;$('nextBtn').textContent=mmMoreText('loading');
  if(state.listingsAbortController)state.listingsAbortController.abort();
  const listingsAbortController=new AbortController();state.listingsAbortController=listingsAbortController;state.listingsPendingKey=requestKey;
  try{
-  const r=await apiFetch('/api/listings?'+p,{signal:listingsAbortController.signal});if(requestId!==state.loadRequestId)return;if(!r.ok)throw 0;
+  const r=await apiFetch('/api/listings?'+p,{signal:listingsAbortController.signal});if(requestId!==state.loadRequestId)return;if(!r.ok){if(restoredHome&&(r.status===401||r.status===403)){mmNavInvalidateHome();preserve=false;state.catalogRenderedKey=null;state.catalogHasNext=false;$('pager').style.display='none';renderBestListings([])}throw 0;}
   const data=await r.json();if(requestId!==state.loadRequestId)return;
   if(Number(data.usd_to_gel)>0)state.currencyRate=Number(data.usd_to_gel);
   if(reset)state.cursorIds=[null];
@@ -14205,7 +14247,9 @@ async function load(reset=true){
   const entries=fresh.map(item=>mmHomeCardEntry(item,x=>card(x,{asyncDecode:true})));
   if(reset){mmHomeReconcile(list,entries)}else for(const entry of entries){const node=entry.build();mmHomeCardMeta.set(node,{key:entry.key,signature:entry.signature,photo:entry.photo});list.appendChild(node)}
   state.page=requestPage;state.catalogLoadedQ=requestQ;state.catalogHasNext=!!data.has_next;bindCards();
-  if(reset){renderBestListings(data.popular_items||[]);state.catalogRenderedKey=scopeKey}
+  if(reset){renderBestListings(data.popular_items||[]);state.catalogRenderedKey=scopeKey;
+   mmNavHomeRendered=isHome&&!mmNavMutations&&mutationEpoch===mmNavMutationEpoch?{key:scopeKey,context:mmNavHomeContext(),at:Date.now()}:null;
+  }
   $('pager').style.display=state.catalogHasNext?'flex':'none';$('pageLabel').textContent=mmMoreText('count')+' '+existing.size;$('resultsCount').textContent=String(existing.size);
   if(reset&&!existing.size){list.innerHTML=`<div class="empty">${t('empty_list')}</div>`;renderBestListings([])}
  }catch(e){if(requestId===state.loadRequestId){if(reset&&!preserve)$('list').innerHTML=`<div class="empty">${t('search_again')}</div>`;else toast(mmMoreText('error'))}}
@@ -14505,6 +14549,7 @@ $('mmPostCancel').onclick=mmPostBack;$('listingPostBack').onclick=mmPostBack;$('
 
 // Madloba brand and hero backdrop are shortcuts to Home; controls retain their own actions.
 function resetToHomeFromBrand(){
+ mmEstateHome=null;clearTimeout(window.__search);
  state.category='';
  state.q='';
  state.sort='new';
@@ -14530,7 +14575,7 @@ if(homeBrand){
 const topHomeArea=document.querySelector('.top');
 if(topHomeArea){
  topHomeArea.addEventListener('click',e=>{
-  if(e.target.closest('.city,select,button,input,a'))return;
+  if(e.target.closest('.brand,.city,select,button,input,a'))return;
   resetToHomeFromBrand();
  });
 }
