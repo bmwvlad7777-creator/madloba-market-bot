@@ -13547,19 +13547,23 @@ function showView(id){hideViews();$(id).style.removeProperty('display');$(id).cl
 function realEstateFiltersActive(){return Object.entries(state.filters).some(([k,v])=>['deal','sub','min_price','max_price','rooms','min_area','max_area','district'].includes(k)&&String(v||'').trim()!=='')}
 function autoFiltersActive(){return Object.entries(state.filters).some(([k,v])=>['deal','make','model','min_price','max_price','min_year','max_year','min_mileage','max_mileage'].includes(k)&&String(v||'').trim()!=='')}
 function genericFiltersActive(){return Object.entries(state.filters).some(([k,v])=>['deal','sub','min_price','max_price','condition','make','model','pet_age','pet_breed','pet_gender'].includes(k)&&String(v||'').trim()!=='')}
+let mmAutoOptionsRequestSeq=0;
 async function loadAutoOptions(make=''){
+ const seq=++mmAutoOptionsRequestSeq;
+ const city=state.city;
+ const selected=(state.selectedCities||[]).join(',');
  try{
-  const p=new URLSearchParams({city:state.city});
+  const p=new URLSearchParams({city:city});
+  if(selected)p.set('city_ids',selected);
   if(make)p.set('make',make);
   const r=await apiFetch('/api/auto-options?'+p.toString());
   if(!r.ok)throw 0;
   const data=await r.json();
+  if(seq!==mmAutoOptionsRequestSeq||state.category!=='auto'||state.city!==city||(state.selectedCities||[]).join(',')!==selected||(state.filters.make||'')!==make)return;
   const makeEl=$('autoFilterMake'), modelEl=$('autoFilterModel');
-  if(!make){
-   const current=state.filters.make||'';
-   makeEl.innerHTML=`<option value="">${esc(t('auto_select_make'))}</option>`+(data.makes||[]).map(x=>`<option value="${esc(x)}">${esc(x)}</option>`).join('');
-   makeEl.value=current;
-  }
+  const current=state.filters.make||'';
+  makeEl.innerHTML=`<option value="">${esc(t('auto_select_make'))}</option>`+(data.makes||[]).map(x=>`<option value="${esc(x)}">${esc(x)}</option>`).join('');
+  makeEl.value=current;
   modelEl.innerHTML=`<option value="">${esc(t('auto_select_model'))}</option>`+(data.models||[]).map(x=>`<option value="${esc(x)}">${esc(x)}</option>`).join('');
   modelEl.disabled=!make;
   if(make && state.filters.model)modelEl.value=state.filters.model;
@@ -20906,11 +20910,7 @@ AUTO_FALLBACK_DATA = {
 
 @app.get("/api/auto-options")
 def mini_app_auto_options():
-    """Возвращает марки и модели для фильтра Авто. Марки берутся из опубликованных
-    объявлений; если объявлений пока нет, показываем базовый список популярных марок,
-    чтобы пользователь мог выбрать марку уже сейчас. Модели остаются привязанными
-    к реально найденным объявлениям.
-    """
+    """AUD-19: distinct database pairs supplement the unchanged built-in catalog."""
     city = str(request.args.get("city", DEFAULT_CITY_SLUG)).strip().lower()
     if city != "all" and not re.fullmatch(r"[\w-]{2,40}", city, flags=re.UNICODE):
         city = DEFAULT_CITY_SLUG
@@ -20919,11 +20919,12 @@ def mini_app_auto_options():
     raw_city_slugs = str(request.args.get("city_ids", "")).strip()
     selected_city_slugs = []
     if raw_city_slugs:
-        selected_city_slugs = list(dict.fromkeys(
-            value.strip().lower()
-            for value in raw_city_slugs.split(",")
-            if re.fullmatch(r"[a-z0-9_-]{2,40}", value.strip().lower())
-        ))[:51]
+        parts = [value.strip().lower() for value in raw_city_slugs.split(",")]
+        if any(not re.fullmatch(r"[a-z0-9_-]{2,40}", value) for value in parts):
+            return jsonify({"makes": [], "models": [], "error": "invalid_city_selection"}), 400
+        selected_city_slugs = list(dict.fromkeys(parts))
+        if len(selected_city_slugs) > 51:
+            return jsonify({"makes": [], "models": [], "error": "invalid_city_selection"}), 400
 
     # Большой базовый каталог марок и популярных моделей.
     # Важно: это именно fallback-каталог — объявления пользователей дополняют его,
@@ -20933,60 +20934,91 @@ def mini_app_auto_options():
     fallback_makes = sorted(fallback_data.keys(), key=str.casefold)
     fallback_models = {k.casefold(): v for k, v in fallback_data.items()}
 
-    if not supabase_enabled():
-        return jsonify({"makes": fallback_makes, "models": []})
-
-    city_id = _supabase_city_id(city)
-    category_id = _supabase_category_id("auto")
-    if not city_id or not category_id:
-        return jsonify({"makes": fallback_makes, "models": []})
-
     make_filter = str(request.args.get("make", "")).strip().casefold()
-    rows = supabase_request(
-        "GET",
-        "listings",
-        params={
-            "select":"metadata,title",
-            "status":"eq.published",
+    base_models = set(fallback_models.get(make_filter, [])) if make_filter else set()
+    static_response = {"makes": fallback_makes, "models": sorted(base_models, key=str.casefold)}
+    if not supabase_enabled():
+        return jsonify(static_response)
+
+    city_ids = None
+    if selected_city_slugs:
+        directory = _all_city_ids_by_slug()
+        if not directory:
+            return jsonify({**static_response, "error": "db_unavailable"}), 503
+        slug_to_id = {slug: city_id for city_id, slug in directory.items()}
+        if any(slug not in slug_to_id for slug in selected_city_slugs):
+            return jsonify({"makes": [], "models": [], "error": "selected_city_not_found"}), 400
+        city_ids = [slug_to_id[slug] for slug in selected_city_slugs]
+    elif city != "all":
+        city_id = _supabase_city_id(city)
+        if not city_id:
+            return jsonify(static_response)
+        city_ids = [city_id]
+
+    started = time.perf_counter()
+    pairs = None
+    if os.environ.get("MM_AUTO_OPTIONS_RPC_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"}:
+        result = supabase_request(
+            "POST", "rpc/mm_auto_options_v1", payload={"p_city_ids": city_ids}
+        )
+        if isinstance(result, list) and all(
+            isinstance(row, dict)
+            and isinstance(row.get("make"), str) and bool(row["make"].strip())
+            and isinstance(row.get("model"), str)
+            for row in result
+        ):
+            pairs = {(row["make"], row["model"]) for row in result}
+    if pairs is None:
+        # Bounded legacy fallback only during RPC unavailability/rollback.
+        # Never broaden a selected city scope on failure.
+        category_id = _supabase_category_id("auto")
+        if not category_id:
+            return jsonify(static_response)
+        params = {
+            "select": "metadata,title",
+            "status": "eq.published",
             "expires_at": f"gt.{_utc_now_iso()}",
-            "city_id":f"eq.{city_id}",
-            "category_id":f"eq.{category_id}",
-            "limit":"1000",
-        },
-    )
-    if rows is None:
-        return jsonify({"makes": fallback_makes, "models": [], "error":"db_unavailable"}), 503
+            "category_id": f"eq.{category_id}",
+            "city_id": "not.is.null" if city_ids is None else "in.(" + ",".join(str(cid) for cid in city_ids) + ")",
+            "limit": "1000",
+        }
+        rows = supabase_request("GET", "listings", params=params)
+        if not isinstance(rows, list):
+            return jsonify({**static_response, "error": "db_unavailable"}), 503
+        pairs = set()
+        for row in rows:
+            meta = row.get("metadata") or {}
+            if not isinstance(meta, dict):
+                continue
+            details = meta.get("details") if isinstance(meta.get("details"), dict) else {}
 
-    pairs = set()
-    for row in rows:
-        meta = row.get("metadata") or {}
-        if not isinstance(meta, dict):
-            continue
-        details = meta.get("details") if isinstance(meta.get("details"), dict) else {}
+            make = str(details.get("make") or "").strip()
+            model = str(details.get("model") or "").strip()
+            combined = str(details.get("make_model") or "").strip()
 
-        make = str(details.get("make") or "").strip()
-        model = str(details.get("model") or "").strip()
-        combined = str(details.get("make_model") or "").strip()
-
-        if (not make or not model) and combined:
-            # Поддержка старого формата "Toyota Camry".
-            parts = combined.split()
-            if not make and parts:
-                make = parts[0]
-            if not model and len(parts) > 1:
-                model = " ".join(parts[1:])
-
-        if not make:
-            title = str(row.get("title") or "").strip()
-            if title:
-                clean = title.split("·", 1)[0].strip()
-                parts = clean.split()
-                if parts:
+            if (not make or not model) and combined:
+                # Поддержка старого формата "Toyota Camry".
+                parts = combined.split()
+                if not make and parts:
                     make = parts[0]
-                    model = " ".join(parts[1:]) if len(parts) > 1 else model
+                if not model and len(parts) > 1:
+                    model = " ".join(parts[1:])
 
-        if make:
-            pairs.add((make, model))
+            if not make:
+                title = str(row.get("title") or "").strip()
+                if title:
+                    clean = title.split("·", 1)[0].strip()
+                    parts = clean.split()
+                    if parts:
+                        make = parts[0]
+                        model = " ".join(parts[1:]) if len(parts) > 1 else model
+
+            if make:
+                pairs.add((make, model))
+
+        print(f"PERF auto_options ms={(time.perf_counter() - started) * 1000:.1f} mode=fallback pairs={len(pairs)}")
+    else:
+        print(f"PERF auto_options ms={(time.perf_counter() - started) * 1000:.1f} mode=rpc pairs={len(pairs)}")
 
     db_makes = {make for make, _ in pairs if make}
     # База объявлений только дополняет каталог. Она не должна скрывать марки,
@@ -20997,7 +21029,6 @@ def mini_app_auto_options():
         model for make, model in pairs
         if make_filter and make.casefold() == make_filter and model
     }
-    base_models = set(fallback_models.get(make_filter, [])) if make_filter else set()
     models = sorted(base_models | db_models, key=str.casefold)
     return jsonify({"makes": makes, "models": models})
 
