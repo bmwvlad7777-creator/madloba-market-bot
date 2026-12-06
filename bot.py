@@ -864,7 +864,7 @@ def _sync_runtime_record(prefix, identifier, target, target_key, loaded_keys):
 
 def _runtime_request_id(callback_data):
     match = re.match(
-        r"^mod_(?:edit|publish|reject|field_[a-z]+|details|detail|back|queue_open)_(\d+)(?:_|$)",
+        r"^mod_(?:edit|publish|reject|field_[a-z]+|details|detail|back|queue_open|more|photos|photo_delete)_(\d+)(?:_|$)",
         str(callback_data or ""),
     )
     return int(match.group(1)) if match else None
@@ -898,6 +898,9 @@ def _load_runtime_for_update(update):
         item = _load_runtime_record(
             "moderation", request_id, moderation_requests, request_id, loaded["moderation"]
         )
+        if item:
+            item = _mm_moderation_legacy_data(item)
+            moderation_requests[request_id] = item
         if item and item.get("user_chat_id") is not None:
             user_id = item["user_chat_id"]
             _load_runtime_record("user", user_id, states, user_id, loaded["states"])
@@ -911,6 +914,9 @@ def _load_runtime_for_update(update):
                 "moderation", session_request_id, moderation_requests,
                 session_request_id, loaded["moderation"]
             )
+            if item:
+                item = _mm_moderation_legacy_data(item)
+                moderation_requests[session_request_id] = item
             if item and item.get("user_chat_id") is not None:
                 user_id = item["user_chat_id"]
                 _load_runtime_record("user", user_id, states, user_id, loaded["states"])
@@ -5452,6 +5458,12 @@ def submit_for_moderation(
     moderation_requests[request_id]["message_chat_id"] = None
     moderation_requests[request_id]["message_id"] = None
 
+    if supabase_enabled() and not runtime_state_save(_runtime_key("moderation", request_id), moderation_requests[request_id]):
+        # A failed or ambiguous write must not schedule automatic publication.
+        # Keep the same snapshot in memory for the existing end-of-update save.
+        send(chat_id, "⚠️ Не удалось подтвердить сохранение заявки. Проверьте её статус перед повторной отправкой.")
+        return
+
     send(
 
         chat_id,
@@ -5486,51 +5498,98 @@ def submit_for_moderation(
 
 
 
-def load_pending_moderation_queue():
-    """Load pending moderation snapshots from memory and durable Supabase state."""
-    if supabase_enabled():
-        rows = supabase_request(
-            "GET", RUNTIME_STATE_TABLE,
-            params={"select": "state_key,payload", "state_key": "like.moderation:%", "limit": "500"},
-        )
-        if isinstance(rows, list):
-            for row in rows:
-                key = str(row.get("state_key", ""))
-                payload = row.get("payload")
-                match = re.fullmatch(r"moderation:(\d+)", key)
-                if match and isinstance(payload, dict) and payload.get("status", "pending") == "pending":
-                    try:
-                        request_id = int(match.group(1))
-                        # Migrate legacy requests created before each request had
-                        # its own listing snapshot. This fallback is best-effort;
-                        # new requests always carry their own independent data.
-                        if not isinstance(payload.get("data"), dict):
-                            author_id = payload.get("user_chat_id")
-                            if author_id is not None:
-                                found, user_payload, ok = runtime_state_load(_runtime_key("user", author_id))
-                                if ok and found and isinstance(user_payload, dict) and isinstance(user_payload.get("data"), dict):
-                                    payload["data"] = json.loads(json.dumps(user_payload["data"], ensure_ascii=False))
-                                    runtime_state_save(_runtime_key("moderation", request_id), payload)
-                        moderation_requests[request_id] = payload
-                    except (ValueError, TypeError):
-                        pass
-    return sorted(
-        [(int(k), v) for k, v in moderation_requests.items() if isinstance(v, dict) and v.get("status", "pending") == "pending"],
-        key=lambda pair: pair[0],
-    )
+class ModerationQueueUnavailable(RuntimeError):
+    pass
+
+
+def _mm_moderation_legacy_data(payload):
+    """Preserve legacy snapshot recovery; never write during a queue listing."""
+    if not isinstance(payload.get("data"), dict):
+        author_id = payload.get("user_chat_id")
+        if author_id is not None:
+            found, user_payload, ok = runtime_state_load(_runtime_key("user", author_id))
+            if ok and found and isinstance(user_payload, dict) and isinstance(user_payload.get("data"), dict):
+                payload = dict(payload)
+                payload["data"] = json.loads(json.dumps(user_payload["data"], ensure_ascii=False))
+    return payload
+
+
+def load_pending_moderation_page(page=0, page_size=10):
+    """Read one bounded durable page and its exact count, never fill the global cache."""
+    page = max(0, int(page))
+    page_size = max(1, min(int(page_size), 20))
+    offset = min(page * page_size, 9223372036854775807)
+    if not supabase_enabled():
+        # Preserve the legacy local-only mode when no database is configured.
+        items = sorted((int(k), v) for k, v in moderation_requests.items()
+                       if isinstance(v, dict) and v.get("status", "pending") == "pending")
+        return len(items), items[offset:offset + page_size]
+    result = supabase_request("POST", "rpc/mm_pending_moderation_page_v1",
+                              payload={"p_offset": offset, "p_limit": page_size})
+    if not isinstance(result, dict) or type(result.get("total")) is not int or result["total"] < 0 or not isinstance(result.get("items"), list):
+        raise ModerationQueueUnavailable("invalid moderation page response")
+    total = result["total"]
+    rows = result["items"]
+    if len(rows) != min(page_size, max(0, total - offset)):
+        raise ModerationQueueUnavailable("inconsistent moderation page size")
+    items = []
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ModerationQueueUnavailable("invalid moderation page row")
+        match = re.fullmatch(r"moderation:(\d+)", str(row.get("state_key", "")))
+        payload = row.get("payload")
+        if not match or not isinstance(payload, dict) or payload.get("status", "pending") != "pending":
+            raise ModerationQueueUnavailable("invalid moderation snapshot")
+        request_id = int(match.group(1))
+        if items and request_id <= items[-1][0]:
+            raise ModerationQueueUnavailable("invalid moderation page order")
+        items.append((request_id, _mm_moderation_legacy_data(payload)))
+    return total, items
+
+
+def _mm_pending_moderation_item(request_id):
+    """Point lookup for admin actions; distinguish missing records from storage errors."""
+    request_id = int(request_id)
+    if not supabase_enabled():
+        item = moderation_requests.get(request_id)
+    else:
+        found, item, ok = runtime_state_load(_runtime_key("moderation", request_id))
+        if not ok:
+            raise ModerationQueueUnavailable("moderation lookup failed")
+        if not found:
+            return None
+        if not isinstance(item, dict):
+            raise ModerationQueueUnavailable("invalid moderation snapshot")
+    if not isinstance(item, dict) or item.get("status", "pending") != "pending":
+        return None
+    return _mm_moderation_legacy_data(item)
 
 
 def send_moderation_queue(admin_chat_id, page=0, message_id=None):
     if not moderator_is_allowed(admin_chat_id):
         send(admin_chat_id, "⛔ Эта команда доступна только администратору.")
         return
-    items = load_pending_moderation_queue()
     page_size = 8
-    pages = max(1, (len(items) + page_size - 1) // page_size)
-    page = max(0, min(int(page), pages - 1))
-    start = page * page_size
-    current = items[start:start + page_size]
-    text = f"<b>🛡 ОЧЕРЕДЬ МОДЕРАЦИИ</b>\n\nОжидают решения: <b>{len(items)}</b>\nСтраница: {page + 1}/{pages}"
+    page = max(0, int(page))
+    try:
+        total, current = load_pending_moderation_page(page, page_size)
+        pages = max(1, (total + page_size - 1) // page_size)
+        if page >= pages:
+            page = pages - 1
+            total, current = load_pending_moderation_page(page, page_size)
+            pages = max(1, (total + page_size - 1) // page_size)
+            if page >= pages:
+                page = 0
+                total, current = load_pending_moderation_page(page, page_size)
+                pages = max(1, (total + page_size - 1) // page_size)
+    except ModerationQueueUnavailable as error:
+        print("ADMIN MODERATION QUEUE LOAD ERROR:", str(error))
+        text = "⚠️ Очередь временно недоступна. Обновите её позже."
+        keyboard = [[{"text": "🔄 Обновить очередь", "callback_data": "mod_queue_page_0"}]]
+        if message_id:
+            return edit_moderation_message(admin_chat_id, message_id, text, keyboard)
+        return send(admin_chat_id, text, keyboard)
+    text = f"<b>🛡 ОЧЕРЕДЬ МОДЕРАЦИИ</b>\n\nОжидают решения: <b>{total}</b>\nСтраница: {page + 1}/{pages}"
 
     # Compact two-column layout, matching the previously approved admin queue.
     category_icons = {
@@ -16183,8 +16242,7 @@ def _admin_stats_payload(period_days=7):
     # (moderation:<id>), not rows in the public listings table until approved.
     # Therefore counting listings.status=pending always misses this queue.
     try:
-        moderation_queue = load_pending_moderation_queue()
-        stats["listings_pending"] = len(moderation_queue)
+        stats["listings_pending"], _ = load_pending_moderation_page(0, 1)
     except Exception as error:
         print("ADMIN MODERATION COUNT ERROR:", repr(error))
         # Keep the DB status count as a fallback if runtime-state storage is unavailable.
@@ -17625,15 +17683,13 @@ def mini_app_admin_moderation():
     per_page = max(1, min(per_page, 20))
 
     try:
-        pending = load_pending_moderation_queue()
+        total, pending = load_pending_moderation_page(page, per_page)
     except Exception as error:
         print("ADMIN MODERATION QUEUE LOAD ERROR:", repr(error))
         return jsonify({"error":"moderation_queue_unavailable"}), 503
 
-    total = len(pending)
-    start = page * per_page
     items = []
-    for request_id, payload in pending[start:start + per_page]:
+    for request_id, payload in pending:
         data = payload.get("data") if isinstance(payload, dict) else {}
         data = data if isinstance(data, dict) else {}
         photos = data.get("photos") or []
@@ -17667,7 +17723,7 @@ def mini_app_admin_moderation():
         "page": page,
         "per_page": per_page,
         "source": "telegram_runtime_moderation_queue",
-        "queue_cap": 500,
+        "queue_cap": None,
     })
 
 
@@ -17679,8 +17735,10 @@ def mini_app_admin_moderation_detail(request_id):
         return jsonify({"error":"invalid_init_data"}), 401
     if not _is_admin_telegram_user(user):
         return jsonify({"error":"admin_only"}), 403
-    pending = dict(load_pending_moderation_queue())
-    item = pending.get(int(request_id))
+    try:
+        item = _mm_pending_moderation_item(request_id)
+    except ModerationQueueUnavailable:
+        return jsonify({"error":"moderation_queue_unavailable"}), 503
     if not isinstance(item, dict):
         return jsonify({"error":"request_not_found"}), 404
     data = item.get("data") if isinstance(item.get("data"), dict) else {}
@@ -17990,7 +18048,10 @@ def mini_app_admin_moderation_text_check(request_id):
         return jsonify({"error": "invalid_init_data"}), 401
     if not _is_admin_telegram_user(user):
         return jsonify({"error": "admin_only"}), 403
-    item = dict(load_pending_moderation_queue()).get(request_id)
+    try:
+        item = _mm_pending_moderation_item(request_id)
+    except ModerationQueueUnavailable:
+        return jsonify({"error":"moderation_queue_unavailable"}), 503
     if not isinstance(item, dict):
         return jsonify({"error": "request_not_found"}), 404
     data = item.get("data") or {}
@@ -18055,7 +18116,10 @@ def mini_app_admin_moderation_photo(request_id, photo_index):
         return jsonify({"error":"invalid_init_data"}), 401
     if not _is_admin_telegram_user(user):
         return jsonify({"error":"admin_only"}), 403
-    item = dict(load_pending_moderation_queue()).get(int(request_id))
+    try:
+        item = _mm_pending_moderation_item(request_id)
+    except ModerationQueueUnavailable:
+        return jsonify({"error":"moderation_queue_unavailable"}), 503
     if not isinstance(item, dict):
         return jsonify({"error":"request_not_found"}), 404
     data = item.get("data") if isinstance(item.get("data"), dict) else {}
@@ -18172,7 +18236,10 @@ def mini_app_admin_moderation_remove_photo(request_id):
     photo_key = body.get("photo_key") if isinstance(body, dict) else None
     if not isinstance(photo_key, str) or not re.fullmatch(r"[a-f0-9]{64}", photo_key):
         return jsonify({"error": "invalid_photo_key"}), 400
-    item = dict(load_pending_moderation_queue()).get(int(request_id))
+    try:
+        item = _mm_pending_moderation_item(request_id)
+    except ModerationQueueUnavailable:
+        return jsonify({"error":"moderation_queue_unavailable"}), 503
     if not isinstance(item, dict) or item.get("status", "pending") != "pending":
         return jsonify({"error": "request_not_found"}), 404
     if str(item.get("_telegram_publish_state") or "") in ("sending", "unknown", "sent"):
@@ -18215,8 +18282,10 @@ def mini_app_admin_moderation_edit(request_id):
     body = request.get_json(silent=True)
     if not isinstance(body, dict) or not body or set(body) - {"price", "description", "details", "district", "contact"}:
         return jsonify({"error": "invalid_changes"}), 400
-    pending = dict(load_pending_moderation_queue())
-    item = pending.get(int(request_id))
+    try:
+        item = _mm_pending_moderation_item(request_id)
+    except ModerationQueueUnavailable:
+        return jsonify({"error":"moderation_queue_unavailable"}), 503
     if not isinstance(item, dict) or item.get("status", "pending") != "pending":
         return jsonify({"error": "request_not_found"}), 404
     if str(item.get("_telegram_publish_state") or "") in ("sending", "unknown", "sent"):
@@ -18338,8 +18407,10 @@ def mini_app_admin_moderation_price(request_id):
     price = _normalize_price_input(body["price"])
     if price is None or float(price) > 1000000000:
         return jsonify({"error": "invalid_price", "message": "Введите цену цифрами"}), 400
-    pending = dict(load_pending_moderation_queue())
-    item = pending.get(int(request_id))
+    try:
+        item = _mm_pending_moderation_item(request_id)
+    except ModerationQueueUnavailable:
+        return jsonify({"error":"moderation_queue_unavailable"}), 503
     if not isinstance(item, dict) or item.get("status", "pending") != "pending":
         return jsonify({"error": "request_not_found"}), 404
     if str(item.get("_telegram_publish_state") or "") in ("sending", "unknown", "sent"):
@@ -18376,8 +18447,10 @@ def mini_app_admin_moderation_description(request_id):
     description = body["description"].strip()
     if len(description) > 3000:
         return jsonify({"error": "description_too_long"}), 400
-    pending = dict(load_pending_moderation_queue())
-    item = pending.get(int(request_id))
+    try:
+        item = _mm_pending_moderation_item(request_id)
+    except ModerationQueueUnavailable:
+        return jsonify({"error":"moderation_queue_unavailable"}), 503
     if not isinstance(item, dict) or item.get("status", "pending") != "pending":
         return jsonify({"error": "request_not_found"}), 404
     if str(item.get("_telegram_publish_state") or "") in ("sending", "unknown", "sent"):
@@ -18411,24 +18484,35 @@ def mini_app_admin_moderation_action(request_id):
     action = str(body.get("action") or "").strip().lower()
     if action not in ("approve", "reject"):
         return jsonify({"error":"invalid_action"}), 400
-    pending = dict(load_pending_moderation_queue())
-    if int(request_id) not in pending:
+    try:
+        item = _mm_pending_moderation_item(request_id)
+    except ModerationQueueUnavailable:
+        return jsonify({"error":"moderation_queue_unavailable"}), 503
+    if item is None:
         return jsonify({"error":"request_not_found"}), 404
     admin_id = user.get("id")
     try:
         admin_id = int(admin_id)
     except (TypeError, ValueError):
         return jsonify({"error":"invalid_admin"}), 403
+    # Publication handlers still use the existing per-request in-memory state.
+    moderation_requests[int(request_id)] = item
     if action == "approve":
         outcome = moderate_publish(int(request_id), admin_id, None)
         if isinstance(outcome, dict) and outcome.get("validation_error"):
             return jsonify({"error":"validation_failed", "message":outcome["validation_error"]}), 422
-        still_pending = int(request_id) in dict(load_pending_moderation_queue())
+        try:
+            still_pending = _mm_pending_moderation_item(request_id) is not None
+        except ModerationQueueUnavailable:
+            return jsonify({"error":"moderation_queue_unavailable"}), 503
         if still_pending:
             return jsonify({"error":"publish_failed","message":"Не удалось опубликовать. Заявка оставлена в очереди."}), 502
         return jsonify({"ok":True,"status":"published"})
     moderate_reject(int(request_id), admin_id, None)
-    still_pending = int(request_id) in dict(load_pending_moderation_queue())
+    try:
+        still_pending = _mm_pending_moderation_item(request_id) is not None
+    except ModerationQueueUnavailable:
+        return jsonify({"error":"moderation_queue_unavailable"}), 503
     if still_pending:
         return jsonify({"error":"reject_failed"}), 502
     return jsonify({"ok":True,"status":"rejected"})
