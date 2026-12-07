@@ -21212,7 +21212,7 @@ def mini_app_listings():
     # The cursor RPC searches text fields but does not include the phone column.
     # Route phone-like queries through the regular candidate path, which selects
     # `phone` and normalizes its digits before matching.
-    query_phone_digits = re.sub(r"\\D", "", q)
+    query_phone_digits = re.sub(r"\D", "", q)
     phone_like_search = len(query_phone_digits) >= 6
     cursor_mode_active = (
         (city != "all" or bool(selected_city_ids))
