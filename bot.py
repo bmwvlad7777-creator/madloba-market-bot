@@ -21118,6 +21118,121 @@ def _mm_read_home_ranking(payload):
     return supabase_request("POST", "rpc/mm_popular_listings", payload=payload), None
 
 
+# SEARCH-UNIVERSAL-01: same vocabulary and field rules as mm_cursor_text_matches.
+_MM_SEARCH_ALIASES = {'bmw': 'bmw', 'бмв': 'bmw', 'бмве': 'bmw', 'ბმვ': 'bmw', 'acura': 'acura', 'акура': 'acura', 'აკურა': 'acura', 'bentley': 'bentley', 'бентли': 'bentley', 'бентлі': 'bentley', 'ბენტლი': 'bentley', 'aston': 'aston', 'астон': 'aston', 'martin': 'martin', 'мартин': 'martin', 'мартін': 'martin', 'mercedes': 'mercedes', 'мерседес': 'mercedes', 'მერსედესი': 'mercedes', 'benz': 'benz', 'бенц': 'benz', 'toyota': 'toyota', 'тойота': 'toyota', 'тоета': 'toyota', 'ტოიოტა': 'toyota', 'honda': 'honda', 'хонда': 'honda', 'ჰონდა': 'honda', 'nissan': 'nissan', 'ниссан': 'nissan', 'ნისანი': 'nissan', 'mazda': 'mazda', 'мазда': 'mazda', 'მაზდა': 'mazda', 'audi': 'audi', 'ауди': 'audi', 'ауді': 'audi', 'აუდი': 'audi', 'lexus': 'lexus', 'лексус': 'lexus', 'ლექსუსი': 'lexus', 'volkswagen': 'volkswagen', 'vw': 'volkswagen', 'фольксваген': 'volkswagen', 'фольцваген': 'volkswagen', 'фольксваґен': 'volkswagen', 'hyundai': 'hyundai', 'хендай': 'hyundai', 'хундай': 'hyundai', 'хюндай': 'hyundai', 'хюнде': 'hyundai', 'kia': 'kia', 'киа': 'kia', 'кия': 'kia', 'კია': 'kia', 'ford': 'ford', 'форд': 'ford', 'ფორდი': 'ford', 'chevrolet': 'chevrolet', 'шевроле': 'chevrolet', 'porsche': 'porsche', 'порше': 'porsche', 'tesla': 'tesla', 'тесла': 'tesla', 'ტესლა': 'tesla', 'subaru': 'subaru', 'субару': 'subaru', 'mitsubishi': 'mitsubishi', 'митсубиси': 'mitsubishi', 'мицубиси': 'mitsubishi', 'suzuki': 'suzuki', 'сузуки': 'suzuki', 'судзуки': 'suzuki', 'volvo': 'volvo', 'вольво': 'volvo', 'skoda': 'skoda', 'škoda': 'skoda', 'шкода': 'skoda', 'renault': 'renault', 'рено': 'renault', 'peugeot': 'peugeot', 'пежо': 'peugeot', 'opel': 'opel', 'опель': 'opel', 'baic': 'baic', 'баик': 'baic', 'land': 'land', 'ленд': 'land', 'ланд': 'land', 'rover': 'rover', 'ровер': 'rover', 'jeep': 'jeep', 'джип': 'jeep', 'jaguar': 'jaguar', 'ягуар': 'jaguar', 'geely': 'geely', 'джили': 'geely', 'chery': 'chery', 'чери': 'chery', 'byd': 'byd', 'бид': 'byd', 'haval': 'haval', 'хавал': 'haval', 'lada': 'lada', 'лада': 'lada', 'camry': 'camry', 'камри': 'camry', 'камрі': 'camry', 'corolla': 'corolla', 'королла': 'corolla', 'корола': 'corolla', 'civic': 'civic', 'сивик': 'civic', 'сівік': 'civic', 'accord': 'accord', 'аккорд': 'accord', 'акорд': 'accord', 'rdx': 'rdx', 'рдх': 'rdx', 'рдкс': 'rdx', 'mdx': 'mdx', 'мдх': 'mdx', 'мдкс': 'mdx', 'tlx': 'tlx', 'тлх': 'tlx', 'тлкс': 'tlx', 'series': 'series', 'серия': 'series', 'серии': 'series', 'серія': 'series', 'серії': 'series', 'iphone': 'iphone', 'айфон': 'iphone', 'айфоны': 'iphone', 'айфона': 'iphone', 'іфон': 'iphone', 'айфони': 'iphone', 'აიფონი': 'iphone', 'samsung': 'samsung', 'самсунг': 'samsung', 'სამსუნგი': 'samsung', 'xiaomi': 'xiaomi', 'ксиаоми': 'xiaomi', 'сяоми': 'xiaomi', 'шаоми': 'xiaomi', 'ксяоми': 'xiaomi', 'redmi': 'redmi', 'редми': 'redmi', 'редмі': 'redmi', 'apple': 'apple', 'эпл': 'apple', 'эппл': 'apple', 'епл': 'apple', 'huawei': 'huawei', 'хуавей': 'huawei', 'хуавэй': 'huawei', 'honor': 'honor', 'хонор': 'honor', 'lenovo': 'lenovo', 'леново': 'lenovo', 'asus': 'asus', 'асус': 'asus', 'acer': 'acer', 'асер': 'acer', 'эйсер': 'acer', 'sony': 'sony', 'сони': 'sony', 'соні': 'sony', 'lg': 'lg', 'лджи': 'lg', 'элджи': 'lg', 'bosch': 'bosch', 'бош': 'bosch', 'makita': 'makita', 'макита': 'makita', 'макіта': 'makita', 'dewalt': 'dewalt', 'деволт': 'dewalt', 'девалт': 'dewalt', 'nike': 'nike', 'найк': 'nike', 'найки': 'nike', 'adidas': 'adidas', 'адидас': 'adidas', 'адідас': 'adidas', 'puma': 'puma', 'пума': 'puma', 'pro': 'pro', 'про': 'pro', 'max': 'max', 'макс': 'max', 'plus': 'plus', 'плюс': 'plus', 'ultra': 'ultra', 'ультра': 'ultra', 'mini': 'mini', 'мини': 'mini', 'міні': 'mini', 'sofa': 'sofa', 'sofas': 'sofa', 'диван': 'sofa', 'диваны': 'sofa', 'дивана': 'sofa', 'дивану': 'sofa', 'диваном': 'sofa', 'дивані': 'sofa', 'дивани': 'sofa', 'დივანი': 'sofa', 'tshirt': 'tshirt', 'tshirts': 'tshirt', 'футболка': 'tshirt', 'футболки': 'tshirt', 'футболку': 'tshirt', 'футболок': 'tshirt', 'футболці': 'tshirt', 'футболкою': 'tshirt', 'მაისური': 'tshirt', 'apartment': 'apartment', 'apartments': 'apartment', 'квартира': 'apartment', 'квартиры': 'apartment', 'квартиру': 'apartment', 'квартире': 'apartment', 'квартир': 'apartment', 'квартирі': 'apartment', 'квартири': 'apartment', 'бина': 'apartment', 'ბინა': 'apartment', 'house': 'house', 'houses': 'house', 'дом': 'house', 'дома': 'house', 'будинок': 'house', 'будинки': 'house', 'სახლი': 'house', 'phone': 'phone', 'phones': 'phone', 'телефон': 'phone', 'телефоны': 'phone', 'смартфон': 'phone', 'смартфоны': 'phone', 'smartphone': 'phone', 'smartphones': 'phone', 'телефони': 'phone', 'ტელეფონი': 'phone', 'car': 'car', 'cars': 'car', 'машина': 'car', 'машины': 'car', 'автомобиль': 'car', 'автомобили': 'car', 'авто': 'car', 'автомобіль': 'car', 'автомобілі': 'car', 'მანქანა': 'car', 'laptop': 'laptop', 'laptops': 'laptop', 'ноутбук': 'laptop', 'ноутбуки': 'laptop', 'ноутбука': 'laptop', 'ноутбуків': 'laptop', 'ნოუთბუქი': 'laptop', 'chair': 'chair', 'chairs': 'chair', 'стул': 'chair', 'стулья': 'chair', 'стілець': 'chair', 'стільці': 'chair', 'სკამი': 'chair', 'table': 'table', 'tables': 'table', 'стол': 'table', 'столы': 'table', 'стіл': 'table', 'столи': 'table', 'მაგიდა': 'table', 'bed': 'bed', 'beds': 'bed', 'кровать': 'bed', 'кровати': 'bed', 'ліжко': 'bed', 'ліжка': 'bed', 'საწოლი': 'bed', 'wardrobe': 'wardrobe', 'шкаф': 'wardrobe', 'шкафы': 'wardrobe', 'шафа': 'wardrobe', 'шафи': 'wardrobe', 'კარადა': 'wardrobe', 'dress': 'dress', 'dresses': 'dress', 'платье': 'dress', 'платья': 'dress', 'сукня': 'dress', 'сукні': 'dress', 'კაბა': 'dress', 'shoes': 'shoes', 'обувь': 'shoes', 'взуття': 'shoes', 'ფეხსაცმელი': 'shoes', 'sneakers': 'sneakers', 'кроссовки': 'sneakers', 'кросівки': 'sneakers', 'bicycle': 'bicycle', 'bike': 'bicycle', 'велосипед': 'bicycle', 'велосипеды': 'bicycle', 'велосипеди': 'bicycle', 'ველოსიპედი': 'bicycle', 'drill': 'drill', 'дрель': 'drill', 'дрелі': 'drill', 'дрели': 'drill', 'tv': 'tv', 'телевизор': 'tv', 'телевизоры': 'tv', 'телевізор': 'tv', 'ტელევიზორი': 'tv', 'fridge': 'fridge', 'refrigerator': 'fridge', 'холодильник': 'fridge', 'холодильники': 'fridge', 'მაცივარი': 'fridge', 'washer': 'washer', 'стиралка': 'washer', 'пралка': 'washer', 'stroller': 'stroller', 'коляска': 'stroller', 'коляски': 'stroller', 'коляску': 'stroller', 'колясок': 'stroller', 'візок': 'stroller', 'dog': 'dog', 'собака': 'dog', 'собаки': 'dog', 'пес': 'dog', 'ძაღლი': 'dog', 'cat': 'cat', 'кот': 'cat', 'кошка': 'cat', 'коты': 'cat', 'кошки': 'cat', 'кіт': 'cat', 'кішка': 'cat', 'კატა': 'cat', 'job': 'job', 'работа': 'job', 'робота': 'job', 'სამუშაო': 'job', 'service': 'service', 'услуга': 'service', 'услуги': 'service', 'послуга': 'service', 'послуги': 'service', 'სერვისი': 'service', 'room': 'room', 'rooms': 'room', 'комната': 'room', 'комнаты': 'room', 'комнатная': 'room', 'комнатный': 'room', 'комнатное': 'room', 'комнатных': 'room', 'кімната': 'room', 'кімнати': 'room', 'кімнатна': 'room', 'кімнатний': 'room', 'ოთახი': 'room', 'size': 'size', 'sizes': 'size', 'размер': 'size', 'размеры': 'size', 'розмір': 'size', 'розміри': 'size', 'ზომა': 'size', 'gb': 'gb', 'гб': 'gb', 'гигабайт': 'gb', 'гигабайты': 'gb', 'gigabyte': 'gb', 'gigabytes': 'gb', 'გბ': 'gb', 'tb': 'tb', 'тб': 'tb', 'terabyte': 'tb', 'terabytes': 'tb', 'mb': 'mb', 'мб': 'mb', 'megabyte': 'mb', 'megabytes': 'mb', 'ram': 'ram', 'озу': 'ram', 'оперативка': 'ram', 'cm': 'cm', 'см': 'cm', 'сантиметр': 'cm', 'сантиметра': 'cm', 'сантиметров': 'cm', 'mm': 'mm', 'мм': 'mm', 'миллиметр': 'mm', 'миллиметра': 'mm', 'm2': 'm2', 'м2': 'm2', 'м²': 'm2', 'sqm': 'm2', 'km': 'km', 'км': 'km', 'километров': 'km', 'кілометрів': 'km', 'liter': 'liter', 'liters': 'liter', 'литр': 'liter', 'литра': 'liter', 'литров': 'liter', 'літр': 'liter', 'літри': 'liter', 'л': 'liter', 'year': 'year', 'years': 'year', 'год': 'year', 'года': 'year', 'лет': 'year', 'рік': 'year', 'роки': 'year', 'років': 'year', 'inch': 'inch', 'inches': 'inch', 'дюйм': 'inch', 'дюйма': 'inch', 'дюймов': 'inch', 'дюймів': 'inch', 'kg': 'kg', 'кг': 'kg', 'килограмм': 'kg', 'кілограм': 'kg', 'month': 'month', 'months': 'month', 'месяц': 'month', 'месяца': 'month', 'месяцев': 'month', 'місяць': 'month', 'місяці': 'month'}
+_MM_SEARCH_MULTI = {'ж': 'zh', 'ц': 'ts', 'ч': 'ch', 'ш': 'sh', 'щ': 'shch', 'ю': 'yu', 'я': 'ya', 'є': 'ye', 'ї': 'yi'}
+_MM_SEARCH_TRANSLATE = str.maketrans({'а': 'a', 'б': 'b', 'в': 'v', 'г': 'g', 'д': 'd', 'е': 'e', 'з': 'z', 'и': 'i', 'й': 'i', 'к': 'k', 'л': 'l', 'м': 'm', 'н': 'n', 'о': 'o', 'п': 'p', 'р': 'r', 'с': 's', 'т': 't', 'у': 'u', 'ф': 'f', 'х': 'x', 'ы': 'y', 'э': 'e', 'і': 'i', 'ґ': 'g', 'ъ': '', 'ь': ''})
+_MM_SEARCH_IDENTITY = ('make', 'model', 'make_model', 'brand', 'brand_model', 'product_name', 'vehicle_model', 'service_name', 'job_title', 'vacancy', 'object_type', 'property_type', 'service', 'breed', 'requirements')
+_MM_SEARCH_EXPLICIT = ('make_model', 'brand_model', 'vehicle_model', 'model')
+_MM_SEARCH_IMPLICIT = ('size', 'rooms', 'rooms_count')
+_MM_SEARCH_SPECS = {'rooms': 'room', 'rooms_count': 'room', 'size': 'size', 'memory': 'gb', 'storage': 'gb', 'ram': 'gb', 'ram_gb': 'gb', 'storage_gb': 'gb', 'memory_gb': 'gb', 'mileage': 'km', 'engine_volume': 'liter', 'year': 'year', 'area': 'm2', 'land_area': 'm2', 'screen_size': 'inch', 'diagonal': 'inch', 'weight': 'kg'}
+_MM_SEARCH_UNITS = ['cm', 'gb', 'inch', 'kg', 'km', 'liter', 'm2', 'mb', 'mm', 'month', 'ram', 'room', 'size', 'tb', 'year']
+_MM_SEARCH_TOKEN_RE = re.compile(r"[^\W_]+(?:[.,][0-9]+)?", re.UNICODE)
+_MM_SEARCH_UNIT_RE = re.compile(r"([0-9])(gb|гб|tb|тб|mb|мб|cm|см|mm|мм|km|км|kg|кг|m2|м2|м²|გბ)(?=[^\w]|_|$)")
+
+
+def _mm_search_terms(value, raw_pairs=False):
+    raw = str(value if value is not None else "").lower().replace("ё", "е").replace("²", "2")
+    raw = _MM_SEARCH_UNIT_RE.sub(r"\1 \2", raw)
+    raw = re.sub(r"(?<![^\W_])t[- ]shirt(s?)(?![^\W_])", r"tshirt\1", raw)
+    result = []
+    for token in _MM_SEARCH_TOKEN_RE.findall(raw):
+        token = token.replace(",", ".")
+        literal = token
+        if token in _MM_SEARCH_ALIASES:
+            token = _MM_SEARCH_ALIASES[token]
+        else:
+            for a, b in _MM_SEARCH_MULTI.items():
+                token = token.replace(a, b)
+            token = token.translate(_MM_SEARCH_TRANSLATE)
+        if token:
+            result.append((token, literal) if raw_pairs else token)
+    return result
+
+
+def _mm_search_has_digit(token):
+    return token not in _MM_SEARCH_UNITS and bool(re.search(r"[0-9]", token))
+
+
+def _mm_search_word_match(term, candidate, raw_term=None, raw_candidate=None):
+    if term == candidate:
+        return True
+    if _mm_search_has_digit(term):
+        return False
+    return ((len(term) >= 3 and candidate.startswith(term))
+            or (raw_term is not None and raw_candidate is not None and
+                (raw_term == raw_candidate or (len(raw_term) >= 3 and raw_candidate.startswith(raw_term)))))
+
+
+def _mm_search_phone_query(query):
+    s = str(query or "").strip()
+    return bool(re.fullmatch(r"[+0-9() .-]+", s) and len(re.sub(r"[^0-9]", "", s)) >= 6)
+
+
+def _mm_universal_search_matches(row, query):
+    """User-facing free text; numeric model tokens never match unrelated JSON/phone/price."""
+    if not str(query or "").strip():
+        return True
+    if _mm_search_phone_query(query):
+        needle = re.sub(r"[^0-9]", "", str(query))
+        if needle in re.sub(r"[^0-9]", "", str(row.get("phone") or "")):
+            return True
+    q_pairs = _mm_search_terms(query, raw_pairs=True)
+    q = [t for t, _ in q_pairs]
+    if not q:
+        return False
+    m = row.get("metadata") or {}
+    if not isinstance(m, dict):
+        m = {}
+    d = m.get("details") or {}
+    if not isinstance(d, dict):
+        d = {}
+    def scalar(v):
+        return isinstance(v, (str, int, float)) and not isinstance(v, bool)
+    fields = [("primary", str(row.get("title") or "")), ("description", str(row.get("description") or "")), ("other", str(row.get("address") or ""))]
+    for key in ("category", "subcategory", "city", "district", "type"):
+        if scalar(m.get(key)):
+            fields.append(("other", m[key]))
+    for key, value in d.items():
+        if str(key).startswith("_") or str(key).endswith(("_id", "_url")) or not scalar(value) or key in {"phone", "contact", "price", "currency", "telegram_id", "user_id", "id"}:
+            continue
+        scope = "primary" if key in _MM_SEARCH_IDENTITY else "implicit" if key in _MM_SEARCH_IMPLICIT else "spec" if key in _MM_SEARCH_SPECS else "other"
+        text = str(value)
+        if key in _MM_SEARCH_SPECS and re.fullmatch(r"\s*[0-9]+(?:[.,][0-9]+)?\s*", text):
+            text += " " + _MM_SEARCH_SPECS[key]
+        fields.append((scope, text))
+    token_pairs = [(scope, _mm_search_terms(value, raw_pairs=True)) for scope, value in fields]
+    tokens = [(scope, [t for t, _ in pairs]) for scope, pairs in token_pairs]
+    primary_pairs = [pair for scope, pairs in token_pairs if scope == "primary" for pair in pairs]
+    primary = [t for t, _ in primary_pairs]
+    primary_number = any(_mm_search_has_digit(t) for t in primary)
+    implicit_number = any(_mm_search_has_digit(t) for scope, ts in tokens if scope == "implicit" for t in ts)
+    explicit_identity = any(scalar(d.get(k)) and str(d[k]).strip() for k in _MM_SEARCH_EXPLICIT)
+    description_match = any(scope == "description" and all(any(_mm_search_word_match(t, c, rt, rc) for c, rc in pairs) for t, rt in q_pairs) for scope, pairs in token_pairs)
+    for i, term in enumerate(q):
+        if not _mm_search_has_digit(term):
+            if not any(_mm_search_word_match(term, c, q_pairs[i][1], rc) for _, pairs in token_pairs for c, rc in pairs):
+                return False
+            continue
+        unit = q[i+1] if i+1 < len(q) and q[i+1] in _MM_SEARCH_UNITS else q[i-1] if i > 0 and q[i-1] in _MM_SEARCH_UNITS else None
+        if unit:
+            if not any(scope in {"primary", "description", "implicit", "spec"} and any(c == term and ((j > 0 and ts[j-1] == unit) or (j+1 < len(ts) and ts[j+1] == unit)) for j, c in enumerate(ts)) for scope, ts in tokens):
+                return False
+        elif term in primary or any(
+            scope == "primary" and (any(not _mm_search_has_digit(ts[j]) and _mm_search_has_digit(ts[j+1]) and ts[j] + ts[j+1] == term for j in range(len(ts)-1))
+                or (i > 0 and not _mm_search_has_digit(q[i-1]) and q[i-1] + term in ts))
+            for scope, ts in tokens
+        ):
+            continue
+        elif not primary_number and any(scope == "implicit" and term in ts for scope, ts in tokens):
+            continue
+        elif description_match and not primary_number and not explicit_identity and not implicit_number:
+            continue
+        else:
+            return False
+    return True
+
+
 @app.get("/api/listings")
 def mini_app_listings():
     _perf_started = time.perf_counter()
@@ -21204,21 +21319,13 @@ def mini_app_listings():
         "condition", "pet_age", "pet_breed", "pet_gender",
     )
     cursor_has_advanced_filters = any(str(request.args.get(name, "")).strip() for name in cursor_filter_names)
-    # Generic-category free-text search must use the server-side matcher below,
-    # which searches title, description, address and phone. The cursor RPC does
-    # not currently include the phone column in its text haystack.
-    generic_filter_categories = {"tech", "home", "kids", "work", "services", "pets", "give", "search", "fashion", "sports", "construction", "other"}
-    generic_text_search = category in generic_filter_categories and bool(q)
-    # The cursor RPC searches text fields but does not include the phone column.
-    # Route phone-like queries through the regular candidate path, which selects
-    # `phone` and normalizes its digits before matching.
-    query_phone_digits = re.sub(r"\D", "", q)
-    phone_like_search = len(query_phone_digits) >= 6
+    # SEARCH-UNIVERSAL-01: cursor RPC and Python use the same free-text rules.
+    # Keep explicit phone queries out of the cursor RPC (its signature has no phone).
+    phone_like_search = _mm_search_phone_query(q)
     cursor_mode_active = (
         (city != "all" or bool(selected_city_ids))
         and cursor_requested
         and not cursor_has_advanced_filters
-        and not generic_text_search
         and not phone_like_search
     )
 
@@ -21354,36 +21461,7 @@ def mini_app_listings():
         # Russian category/subcategory details. Avoid fragile PostgREST `or`
         # syntax for free-text input.
         def _matches_search(row):
-            if not q:
-                return True
-            metadata = row.get("metadata") or {}
-            try:
-                metadata_text = json.dumps(metadata, ensure_ascii=False, default=str)
-            except (TypeError, ValueError):
-                metadata_text = str(metadata)
-            haystack = " ".join((
-                str(row.get("title") or ""),
-                str(row.get("description") or ""),
-                str(row.get("address") or ""),
-                str(row.get("phone") or ""),
-                metadata_text,
-            )).casefold()
-            # Also search a compact digit-only phone representation, so queries
-            # with or without spaces, parentheses, +, or hyphens match the same number.
-            phone_digits = re.sub(r"\D", "", str(row.get("phone") or ""))
-            if phone_digits:
-                haystack += " " + phone_digits
-            synonym_groups = {
-                "квартира": ("квартира", "квартиры", "квартиру", "квартире", "apartment", "apartments"),
-                "квартиры": ("квартира", "квартиры", "квартиру", "квартире", "apartment", "apartments"),
-                "квартиру": ("квартира", "квартиры", "квартиру", "квартире", "apartment", "apartments"),
-                "телефон": ("телефон", "телефоны", "phone", "smartphone"),
-                "телефоны": ("телефон", "телефоны", "phone", "smartphone"),
-                "машина": ("машина", "авто", "автомобиль", "car", "auto"),
-                "автомобиль": ("машина", "авто", "автомобиль", "car", "auto"),
-            }
-            terms = [term.casefold() for term in q.split() if term.strip()]
-            return all(any(alias in haystack for alias in synonym_groups.get(term, (term,))) for term in terms)
+            return _mm_universal_search_matches(row, q)
 
         sort_mode = str(request.args.get("sort", "new")).strip().lower()
         if sort_mode not in {"new", "price_asc", "price_desc"}:
@@ -22943,8 +23021,7 @@ def _ss_matches(row, filters, city_slug, category_key):
         # Conservative: do not send uncertain age-range matches.
         if f["pet_age"].startswith("range:"): return False
         if f["pet_age"] not in details: return False
-    hay = " ".join(str(row.get(k) or "") for k in ("title", "description", "address", "phone")).casefold() + " " + json.dumps(m, ensure_ascii=False).casefold()
-    return all(term in hay for term in f.get("q", "").split())
+    return _mm_universal_search_matches(row, f.get("q", ""))
 
 
 def _ss_pages(table, params, size=200):
