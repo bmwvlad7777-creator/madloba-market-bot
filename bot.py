@@ -15931,8 +15931,6 @@ html.mm-estate-category #mmEstateBanner,html.mm-estate-category #mmEstateDeals,h
 html.mm-estate-category #mmEstateBanner svg{display:none!important}
 html.mm-estate-category .hero .search input{min-width:0!important;width:0!important;flex:1 1 0!important}
 html.mm-estate-category #mmEstateDeals{margin-bottom:8px!important}
-html.mm-estate-category .hero .search{height:44px!important;min-height:44px!important;border-radius:15px!important}
-html.mm-estate-category .hero .search-icon{width:32px!important;height:32px!important;flex-basis:32px!important}
 html.mm-estate-category .results-head{margin-top:10px!important}
 
 </style>
