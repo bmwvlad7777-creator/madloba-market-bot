@@ -3,3 +3,5 @@ requests
 gunicorn
 # MADLOBA MARKET
 Pillow>=10,<13
+# MADLOBA DEALS
+psycopg[binary]>=3.2,<4
