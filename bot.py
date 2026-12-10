@@ -13411,8 +13411,8 @@ body .mm-support-fab:active,body #mmScrollTop:active,body .mm-support-fab:focus-
 #mineView #mmMineTabs button[aria-pressed="true"]{background:#1672ed!important;color:#fff!important;box-shadow:0 2px 5px rgba(22,114,237,.18)}
 #mineView #mmMineTabs button:focus-visible{outline:2px solid #1672ed;outline-offset:2px}
 </style>
-<style id="mm-deals29j-slogan-parity">
-/* DEALS-29J: Market slogan only; match Deals typography and shared header geometry. */
+<style id="mm-deals29l-slogan-ellipse">
+/* DEALS-29L: reproduce the Deals 70x3px elliptical underline rotated -2deg, in Market blue. */
 .top .brand::after{
   font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif!important;
   font-size:clamp(12px,3.4vw,15px)!important;
@@ -13420,7 +13420,8 @@ body .mm-support-fab:active,body #mmScrollTop:active,body .mm-support-fab:focus-
   letter-spacing:normal!important;text-transform:none!important;white-space:pre-line!important;
   text-shadow:0 1px 4px #173a5b!important;text-align:left!important;
   margin-left:-52px!important;max-width:calc(100% + 52px)!important;
-  padding-bottom:7px!important;background:linear-gradient(#329df9,#329df9) left bottom/70px 3px no-repeat;
+  padding-bottom:8px!important;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 72 7'%3E%3Cellipse cx='36' cy='3.5' rx='35' ry='1.5' fill='%23329df9' transform='rotate(-2 36 3.5)'/%3E%3C/svg%3E") left bottom/72px 7px no-repeat!important;
 }
 @media(max-width:390px){.top .brand::after{margin-left:-44px!important;max-width:calc(100% + 44px)!important;}}
 html.md29g-enabled:not(.mm-estate-category) body:not(.mm-detail-open) .wrap>.top>.brand::after{
