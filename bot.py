@@ -24273,7 +24273,43 @@ def _md28b_create_pilot():
 
     demo_sql = 'BEGIN TRANSACTION;\nCREATE TABLE campaigns(id TEXT PRIMARY KEY, store TEXT NOT NULL, title TEXT NOT NULL,\n        end_date_raw TEXT, publication_allowed INTEGER NOT NULL CHECK(publication_allowed=0));\nCREATE TABLE image_candidates(offer_id TEXT PRIMARY KEY REFERENCES offers(id), urls TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN (\'candidate_unverified\',\'missing\')), publication_allowed INTEGER NOT NULL CHECK(publication_allowed=0));\nINSERT INTO "image_candidates" VALUES(\'demo-0\',\'[]\',\'missing\',0);\nINSERT INTO "image_candidates" VALUES(\'demo-1\',\'[]\',\'missing\',0);\nINSERT INTO "image_candidates" VALUES(\'demo-2\',\'[]\',\'missing\',0);\nINSERT INTO "image_candidates" VALUES(\'demo-3\',\'[]\',\'missing\',0);\nINSERT INTO "image_candidates" VALUES(\'demo-4\',\'[]\',\'missing\',0);\nINSERT INTO "image_candidates" VALUES(\'demo-5\',\'[]\',\'missing\',0);\nINSERT INTO "image_candidates" VALUES(\'demo-6\',\'[]\',\'missing\',0);\nINSERT INTO "image_candidates" VALUES(\'demo-7\',\'[]\',\'missing\',0);\nCREATE TABLE offers(id TEXT PRIMARY KEY, store TEXT NOT NULL, name TEXT NOT NULL,\n        search_text TEXT NOT NULL, category TEXT NOT NULL, category_basis TEXT NOT NULL, price INTEGER NOT NULL, old INTEGER NOT NULL,\n        discount INTEGER NOT NULL, city TEXT, scope TEXT NOT NULL, days INTEGER,\n        bundle INTEGER NOT NULL, observed TEXT NOT NULL, source_url TEXT NOT NULL,\n        valid_until TEXT, publication_allowed INTEGER NOT NULL CHECK(publication_allowed=0));\nINSERT INTO "offers" VALUES(\'demo-0\',\'Demo A\',\'DEMO · Молоко / რძე / Milk\',\'demo молоко / რძე / milk demo a\',\'dairy\',\'demo\',249,349,2865,NULL,\'unknown\',NULL,0,\'2026-12-09T21:27:21.369439+00:00\',\'https://example.invalid/demo\',NULL,0);\nINSERT INTO "offers" VALUES(\'demo-1\',\'Demo A\',\'DEMO · Йогурт / იოგურტი / Yogurt\',\'demo йогурт / იოგურტი / yogurt demo a\',\'dairy\',\'demo\',349,499,3006,NULL,\'unknown\',NULL,0,\'2026-12-09T21:27:21.369587+00:00\',\'https://example.invalid/demo\',NULL,0);\nINSERT INTO "offers" VALUES(\'demo-2\',\'Demo B\',\'DEMO · Макароны / მაკარონი / Pasta\',\'demo макароны / მაკარონი / pasta demo b\',\'pantry\',\'demo\',229,399,4261,NULL,\'unknown\',NULL,0,\'2026-12-09T21:27:21.369604+00:00\',\'https://example.invalid/demo\',NULL,0);\nINSERT INTO "offers" VALUES(\'demo-3\',\'Demo B\',\'DEMO · Рис / ბრინჯი / Rice\',\'demo рис / ბრინჯი / rice demo b\',\'pantry\',\'demo\',479,699,3147,NULL,\'unknown\',NULL,0,\'2026-12-09T21:27:21.369676+00:00\',\'https://example.invalid/demo\',NULL,0);\nINSERT INTO "offers" VALUES(\'demo-4\',\'Demo C\',\'DEMO · Чай / ჩაი / Tea\',\'demo чай / ჩაი / tea demo c\',\'coffee_tea\',\'demo\',449,699,3577,NULL,\'unknown\',NULL,0,\'2026-12-09T21:27:21.369687+00:00\',\'https://example.invalid/demo\',NULL,0);\nINSERT INTO "offers" VALUES(\'demo-5\',\'Demo C\',\'DEMO · Мыло / საპონი / Soap\',\'demo мыло / საპონი / soap demo c\',\'household\',\'demo\',299,499,4008,NULL,\'unknown\',NULL,0,\'2026-12-09T21:27:21.369696+00:00\',\'https://example.invalid/demo\',NULL,0);\nINSERT INTO "offers" VALUES(\'demo-6\',\'Demo A\',\'DEMO · Яблоки / ვაშლი / Apples\',\'demo яблоки / ვაშლი / apples demo a\',\'fruit_veg\',\'demo\',299,399,2506,NULL,\'unknown\',NULL,0,\'2026-12-09T21:27:21.369704+00:00\',\'https://example.invalid/demo\',NULL,0);\nINSERT INTO "offers" VALUES(\'demo-7\',\'Demo B\',\'DEMO · Вода / წყალი / Water\',\'demo вода / წყალი / water demo b\',\'drinks\',\'demo\',99,149,3356,NULL,\'unknown\',NULL,0,\'2026-12-09T21:27:21.369713+00:00\',\'https://example.invalid/demo\',NULL,0);\nCREATE TABLE translations(offer_id TEXT REFERENCES offers(id),lang TEXT CHECK(lang IN (\'ru\',\'en\',\'uk\')), original TEXT NOT NULL, title TEXT NOT NULL,title_norm TEXT NOT NULL,status TEXT NOT NULL CHECK(status=\'draft_unreviewed\'),PRIMARY KEY(offer_id,lang));\nCREATE INDEX by_store ON offers(store,id);\nCREATE INDEX by_price ON offers(price,id);\nCREATE INDEX by_discount ON offers(discount DESC,id);\nCREATE INDEX by_city ON offers(city,id);\nCREATE INDEX by_category ON offers(category,id);\nCREATE INDEX by_store_category ON offers(store,category,id);\nCOMMIT;'
 
+    # DEALS-30A: explicit staging backend. Demo remains the default; never fall back
+    # from a failed PostgreSQL connection to demo or to the Market database.
+    def backend():
+        return os.getenv('MADLOBA_DEALS_BACKEND','demo').strip().lower()
+
+    class StageConnection:
+        def __init__(self, conn): self.conn=conn
+        def execute(self, sql, params=()):
+            # Only fixed internal SQL and parameter placeholders are converted.
+            sql=sql.replace('instr(', 'strpos(').replace('?', '%s')
+            return self.conn.execute(sql, params)
+        def close(self): self.conn.close()
+
+    def connect_stage():
+        import psycopg
+        from psycopg.rows import dict_row
+        # A distinct DSN is required; never read the Market/Supabase credentials.
+        conn=psycopg.connect(os.environ['MADLOBA_DEALS_PG_DSN'],
+            row_factory=dict_row, autocommit=True, connect_timeout=4,
+            sslmode='verify-full',
+            options='-c search_path=pg_catalog,madloba_deals_stage -c default_transaction_read_only=on -c statement_timeout=4000 -c lock_timeout=1000')
+        try:
+            role=conn.execute("SELECT current_user AS role, rolsuper, rolbypassrls, rolcreaterole, rolcreatedb FROM pg_catalog.pg_roles WHERE rolname=current_user").fetchone()
+            if not role or role['role']!='madloba_deals_stage_reader' or any(role[k] for k in ('rolsuper','rolbypassrls','rolcreaterole','rolcreatedb')):
+                raise RuntimeError('stage reader role required')
+            if conn.execute("SHOW transaction_read_only").fetchone()['transaction_read_only']!='on':
+                raise RuntimeError('stage read-only required')
+            return StageConnection(conn)
+        except Exception:
+            conn.close()
+            raise
+
     def connect(db=None):
+        if backend()=='postgres':
+            if not config(): raise RuntimeError('stage disabled')
+            return connect_stage()
+        if backend()!='demo': raise RuntimeError('invalid deals backend')
         # Eight synthetic pilot products; independent in-memory read-only database.
         c = sqlite3.connect(':memory:')
         try:
@@ -24305,7 +24341,7 @@ def _md28b_create_pilot():
             clauses.append('(instr(search_text,?)>0 OR EXISTS (SELECT 1 FROM translations t WHERE t.offer_id=offers.id AND t.original=offers.name AND instr(t.title_norm,?)>0))'); values.extend([norm(q),norm(q)])
         where=' WHERE '+' AND '.join(clauses) if clauses else ''
         with closing(connect(db)) as c:
-            total=c.execute('SELECT count(*) FROM offers'+where,values).fetchone()[0]
+            total=c.execute('SELECT count(*) AS total FROM offers'+where,values).fetchone()['total']
             rows=c.execute('SELECT id,store,name,category,category_basis,price,old,discount,city,scope,days,bundle,observed,(SELECT title FROM translations t WHERE t.offer_id=offers.id AND t.original=offers.name AND t.lang=?) AS translated_name,(SELECT state FROM image_candidates m WHERE m.offer_id=offers.id) AS image_status FROM offers'+where+' ORDER BY '+orders[sort]+' LIMIT ? OFFSET ?',[lang]+values+[limit,offset]).fetchall()
         items=[]
         for row in rows:
@@ -24339,8 +24375,12 @@ def _md28b_create_pilot():
     TTL=900
 
     def config():
-        # Open to authenticated testers by default; 0 is the emergency switch.
+        # Demo behavior unchanged. PostgreSQL requires explicit approval, a DSN,
+        # a separate secret and a strict, nonempty tester allowlist.
         if os.getenv('MADLOBA_DEALS_PILOT','1')!='1':return None
+        mode=backend()
+        if mode not in ('demo','postgres'):return None
+        if mode=='postgres' and (os.getenv('MADLOBA_DEALS_STAGE_APPROVED')!='1' or not os.getenv('MADLOBA_DEALS_PG_DSN','').strip() or not os.getenv('MADLOBA_DEALS_SESSION_KEY','')):return None
         key=os.getenv('MADLOBA_DEALS_SESSION_KEY','')
         if key:
             if not 32<=len(key)<=512:return None
@@ -24351,6 +24391,9 @@ def _md28b_create_pilot():
         raw_ids=os.getenv('MADLOBA_DEALS_TEST_IDS','').strip()
         ids={x.strip() for x in raw_ids.split(',') if re.fullmatch(r'[1-9][0-9]{0,19}',x.strip())}
         if raw_ids and not ids:return None
+        if mode=='postgres':
+            if not ids or any(not re.fullmatch(r'[1-9][0-9]{0,19}',x.strip()) for x in raw_ids.split(',')):return None
+            secret=hmac.new(secret,b'Madloba/Deals/stage/v30A',hashlib.sha256).digest()
         return secret,ids
 
     def allowed_user(uid,cfg):
@@ -24389,6 +24432,22 @@ def _md28b_create_pilot():
         raw=assets['index.html']
         assert raw.count('}init();</script>')==1
         raw=raw.replace('/private/','/deals/api/').replace("const storageKey='madloba.deals.private.v21'+(OFFLINE?'.demo':'');",f"const storageKey='madloba.deals.pilot.v27.{uid}';")
+        if backend()=='postgres':
+            # Separate local favorites/basket from the eight synthetic products.
+            raw=raw.replace(f'madloba.deals.pilot.v27.{uid}',f'madloba.deals.stage.v30.{uid}')
+            texts={
+                'Тестовый каталог — товары и цены условные':'Закрытый каталог — цены и наличие не подтверждены',
+                'Test catalogue — products and prices are illustrative':'Private catalogue — prices and availability unverified',
+                'სატესტო კატალოგი — პროდუქტები და ფასები პირობითია':'დახურული კატალოგი — ფასები და ხელმისაწვდომობა დაუდასტურებელია',
+                'Тестовий каталог — товари та ціни умовні':'Закритий каталог — ціни та наявність не підтверджено',
+                'тестовых записей':'записей на проверке',
+                'test records':'unverified records',
+                'სატესტო ჩანაწერი':'დაუდასტურებელი ჩანაწერი',
+                'Тестовые данные.':'Данные на проверке.',
+                'Test data.':'Unverified data.',
+                'სატესტო მონაცემები.':'დაუდასტურებელი მონაცემები.',
+            }
+            for before,after in texts.items():raw=raw.replace(before,after)
         code='window.MD27_USER='+json.dumps(uid)+';'+assets['switch.js']
         return raw.replace('}init();</script>','}</script><script>'+code+'</script><script>'+assets['deals_bridge.js']+'</script>',1).encode()
 
@@ -24439,7 +24498,7 @@ def _md28b_create_pilot():
                     if set(a)-{'lang'} or any(len(v)!=1 for v in a.values()):raise ValueError()
                     lang=a.get('lang',['ru'])[0]
                     if lang not in server.LANGS:raise ValueError()
-                    with closing(server.connect(DB)) as c:counts=dict(c.execute('SELECT category,count(*) FROM offers GROUP BY category'))
+                    with closing(server.connect(DB)) as c:counts={row['category']:row['count'] for row in c.execute('SELECT category,count(*) AS count FROM offers GROUP BY category')}
                     return r('200 OK',{'categories':[{'id':k,'label':v,'count':counts.get(k,0)} for k,v in server.labels(lang).items()],'taxonomy_version':server.VERSION,'private':True})
                 if path in ('/deals/api/stores','/deals/api/campaigns'):
                     if qs:raise ValueError()
@@ -24467,7 +24526,7 @@ def _md28b_create_pilot():
             url=urlsplit(app_url)
             if url.scheme!='https' or not url.hostname or url.username or url.password or url.path.rstrip('/')!='/app':raise ValueError()
             target=urlunsplit((url.scheme,url.netloc,'/app','deals_pilot=1',''))
-            send(int(uid),'Madloba: закрытый тест переключения. Товары и цены условные.',[[{'text':'Открыть Market / Deals','web_app':{'url':target}}]])
+            send(int(uid),('Madloba: закрытый каталог. Цены и наличие не подтверждены.' if backend()=='postgres' else 'Madloba: закрытый тест переключения. Товары и цены условные.'),[[{'text':'Открыть Market / Deals','web_app':{'url':target}}]])
         except Exception:
             # Never fall through into a listing draft for a recognized tester command.
             pass
