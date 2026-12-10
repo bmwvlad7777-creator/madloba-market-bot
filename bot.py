@@ -13874,7 +13874,13 @@ function localizeListingText(value){
 }
 function formatSpecValue(k,v){const value=String(v??'').trim();if(!value)return '';const localizedFields=new Set(['condition','warranty','gender','service','requirements','property_type','object_type','building_type','body_type','fuel','fuel_type','transmission','drivetrain','steering_wheel','brand','product_name','service_name','job_title','vacancy','work_format','employment_type','payment_type','schedule','renovation','subtype','category_detail']);let formatted=localizedFields.has(k)?localizeListingText(value):value;if(k==='area'&&!/м²|m²|м2|m2/i.test(formatted))formatted+=(state.lang==='en'?' m²':state.lang==='ka'?' მ²':state.lang==='uk'?' м²':' м²');if(k==='mileage'&&!/км|km/i.test(formatted))formatted+=(state.lang==='en'?' km':state.lang==='ka'?' კმ':state.lang==='uk'?' км':' км');if(k==='engine_volume'){const unit=({ru:' л',uk:' л',ka:' ლ',en:' L'}[state.lang]||' L');formatted=formatted.replace(/\s*[лLლ]$/i,'')+unit;}if(['area','mileage','rooms','floor','floors','bedrooms','bathrooms','engine_volume','power','seats','doors'].includes(k)){formatted=groupedNumberText(formatted);if(['ru','uk'].includes(state.lang))formatted=formatted.replace(/^(-?[\d ]+)\.(\d+)/,'$1,$2');}return formatted}
 function detailSpecs(d,detail=false){return Object.entries(d||{}).filter(([k,v])=>v!==''&&v!=null&&typeof v!=='object').map(([k,v])=>{const meta=FIELD_LABELS[k]||['•',null];const cls=detail?'detail-spec':'spec';const vc=detail?'detail-spec-value':'spec-value';const lc=detail?'detail-spec-label':'spec-label';const formatted=formatSpecValue(k,v);const valueText=detail?esc(formatted):`${esc(meta[0])} ${esc(formatted)}`;return `<div class="${cls}"><div class="${vc}">${valueText}</div><div class="${lc}">${esc(fieldLabel(k))}</div></div>`}).join('')}
-function isFav(x){return !!x.is_favorite}
+// MARKET-FAV-01: short-lived UI overlay, never a replacement for server storage.
+const mmFavPending=new Map(),mmFavRecent=new Map();
+function isFav(x){
+ const key=String(x.id),pending=mmFavPending.get(key);if(pending)return pending.desired;
+ const recent=mmFavRecent.get(key);if(recent&&recent.until>Date.now())return recent.value;
+ if(recent)mmFavRecent.delete(key);return !!x.is_favorite;
+}
 function favButton(x,detail=false){const active=isFav(x);const cls=detail?'detail-fav':'fav-btn';return `<button class="${cls}${active?' active':''}" data-fav="${esc(x.id)}" aria-label="${active?t('favorite_remove'):t('favorite_add')}">${active?'♥':'♡'}</button>`}
 function localizedCategory(v){
  const raw=String(v||'').trim();if(!raw)return t('no_listing');
@@ -14264,7 +14270,47 @@ async function openSellerProfile(id,standalone=false){
  }
 }
 function bindSellerCards(){document.querySelectorAll('#sellerListings [data-id]').forEach(el=>el.onclick=()=>openDetail(el.dataset.id));document.querySelectorAll('#sellerListings [data-fav]').forEach(btn=>btn.onclick=e=>{e.stopPropagation();toggleFavorite(btn.dataset.fav,btn)})}
-async function toggleFavorite(id,button,x=null){if(!button||button.disabled)return;button.disabled=true;try{const active=button.classList.contains('active');const r=await apiFetch('/api/favorite/'+encodeURIComponent(id),{method:active?'DELETE':'POST'});if(r.status===401){toast(t('login_telegram'));return}if(!r.ok){const er=await r.json().catch(()=>({}));throw new Error(er.error||'favorite_failed')}const now=!active;favoritesDirty=true;button.classList.toggle('active',now);button.textContent=now?'♥':'♡';button.setAttribute('aria-label',now?t('favorite_remove'):t('favorite_add'));if(x)x.is_favorite=now;toast(now?t('fav_added'):t('fav_removed'));if(document.getElementById('favoritesView').classList.contains('show'))await loadFavorites()}catch(e){toast(t('favorite_fail'))}finally{button.disabled=false}}
+// All visible copies (including detached detail history) share one desired state per listing.
+function mmFavPaint(id,value,button=null,x=null){
+ const paint=b=>{if(String(b.dataset.fav)!==id)return;b.classList.toggle('active',value);b.textContent=value?'♥':'♡';b.setAttribute('aria-label',value?t('favorite_remove'):t('favorite_add'))};
+ if(button)paint(button);
+ document.querySelectorAll('[data-fav]').forEach(paint);
+ const update=item=>{if(item&&String(item.id)===id)item.is_favorite=value};
+ update(x);update(currentDetailData);
+ for(const entry of mmDetailHistory){update(entry.data);for(const node of entry.nodes||[]){if(node.nodeType!==1)continue;if(node.matches('[data-fav]'))paint(node);node.querySelectorAll('[data-fav]').forEach(paint)}}
+}
+function mmFavRemember(id,value){
+ const now=Date.now();for(const [key,entry] of mmFavRecent)if(entry.until<=now)mmFavRecent.delete(key);
+ mmFavRecent.delete(id);mmFavRecent.set(id,{value,until:now+15000});
+ while(mmFavRecent.size>256)mmFavRecent.delete(mmFavRecent.keys().next().value);
+}
+async function toggleFavorite(id,button,x=null){
+ if(!button||button.disabled)return;id=String(id);
+ let op=mmFavPending.get(id);
+ if(op){op.desired=!op.desired;mmFavPaint(id,op.desired,button,x);return}
+ const confirmed=isFav({id,is_favorite:button.classList.contains('active')});
+ op={confirmed,desired:!confirmed};mmFavPending.set(id,op);
+ mmFavPaint(id,op.desired,button,x);
+ let failed=false;
+ try{
+  // Coalesce repeated taps; never send overlapping writes for the same listing.
+  while(op.confirmed!==op.desired){
+   const target=op.desired;
+   const r=await apiFetch('/api/favorite/'+encodeURIComponent(id),{method:target?'POST':'DELETE'});
+   if(r.status===401){failed=true;toast(t('login_telegram'));break}
+   if(!r.ok)throw new Error('favorite_failed');
+   const result=await r.json();if(result.ok!==true||result.favorite!==target)throw new Error('favorite_failed');
+   op.confirmed=target;
+  }
+  if(!failed)toast(op.confirmed?t('fav_added'):t('fav_removed'));
+ }catch(e){failed=true;toast(t('favorite_fail'))}
+ finally{
+  mmFavRemember(id,op.confirmed);mmFavPending.delete(id);mmFavPaint(id,op.confirmed,button,x);
+  favoritesDirty=true;
+  // Keep the user's current view; refresh the Favorites list only if still open.
+  if(!failed&&$('favoritesView').classList.contains('show'))await loadFavorites();
+ }
+}
 function favoriteCard(x){return `<div class="fav-card">${card(x)}</div>`}
 function updateBestCityLabel(){if(!$('bestCityName'))return;const label=cityNames[state.city]?.[state.lang]||cityNames[state.city]?.en||state.city;const n=state.selectedCities?.length||0;if(n>1&&n<allCitySlugs.length){$('bestCityName').textContent=state.lang==='en'?`in ${{n}} cities`:state.lang==='ka'?`${{n}} ქალაქში`:state.lang==='uk'?`у ${{n}} містах`:`в ${{n}} городах`;return}$('bestCityName').textContent=state.city==='all'?(state.lang==='en'?'in all cities':state.lang==='ka'?'ყველა ქალაქში':state.lang==='uk'?'у всіх містах':'во всех городах'):(state.lang==='en'?'in '+label:state.lang==='ka'?label:state.lang==='uk'?'у '+label:'в '+label)}
 function bestCard(x){const photo=(x.photos||[])[0];const text=cardText(x);const categoryLabel=String(localizedCategory(x.category_name||x.category||'')).trim();const deal=cardDealLabel(x);const when=cardTimeLabel(x);return `<article class="best-card mm-premium-card" data-best-id="${esc(x.id)}">${favButton(x)}<div class="best-photo">${photo?`<img src="/media/${encodeURIComponent(x.id)}/0?thumb=1" loading="lazy" onerror="this.parentElement.innerHTML=premiumCardEmpty()">`:`${premiumCardEmpty()}`}</div><div class="best-body"><div class="card-kickers">${deal?`<span class="deal-badge deal-${esc(deal.key)}">${esc(deal.label)}</span>`:''}<span class="best-tag">${esc(premiumCardCategory(x))}</span></div>${x.price?priceMarkup(x,'best-price'):''}<div class="best-title">${mmCatalogTitle(x,text)}</div><div class="card-meta">${text.location?`<div class="best-loc"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/></svg><span>${esc(text.location)}</span></div>`:'<span></span>'}${when?`<time class="card-time">◷ ${esc(when)}</time>`:''}</div></div></article>`}
@@ -14323,7 +14369,7 @@ function mmHomeReconcile(row,entries){
  for(let i=0;i<wanted.length;i++)if(row.children[i]!==wanted[i])row.insertBefore(wanted[i],row.children[i]||null);
  if(row.scrollLeft!==scroll)row.scrollLeft=scroll;
 }
-function mmHomeCardEntry(x,renderer){const html=renderer(x),photo=JSON.stringify((x.photos||[])[0]||null);return {key:String(x.id),signature:html+'|'+photo,photo:(x.photos||[])[0]?photo:'',hasPhoto:!!(x.photos||[])[0],favorite:!!x.is_favorite,build:()=>{const tpl=document.createElement('template');tpl.innerHTML=html;return tpl.content.firstElementChild}}}
+function mmHomeCardEntry(x,renderer){const html=renderer(x),photo=JSON.stringify((x.photos||[])[0]||null);return {key:String(x.id),signature:html+'|'+photo,photo:(x.photos||[])[0]?photo:'',hasPhoto:!!(x.photos||[])[0],favorite:isFav(x),build:()=>{const tpl=document.createElement('template');tpl.innerHTML=html;return tpl.content.firstElementChild}}}
 function renderBestListings(items){const section=$('bestSection');const row=$('bestRow');if(!section||!row)return;const visible=!state.category&&!state.q;const picks=visible?(items||[]).filter(x=>x).slice(0,15):[];if(!picks.length){section.style.display='none';row.replaceChildren();return}mmHomeReconcile(row,picks.map(x=>mmHomeCardEntry(x,bestCard)));section.style.display='block';bindBestCards()}
 
 let favoritesNextCursor=null;let favoritesLoadingMore=false;let favoritesLoadedAt=0;let favoritesDirty=false;
