@@ -24288,12 +24288,54 @@ def _md28b_create_pilot():
 
     def connect_stage():
         import psycopg
+        import re
         from psycopg.rows import dict_row
         # A distinct DSN is required; never read the Market/Supabase credentials.
-        conn=psycopg.connect(os.environ['MADLOBA_DEALS_PG_DSN'],
-            row_factory=dict_row, autocommit=True, connect_timeout=4,
-            sslmode='verify-full',
-            options='-c search_path=pg_catalog,madloba_deals_stage -c default_transaction_read_only=on -c statement_timeout=4000 -c lock_timeout=1000')
+        # DEALS-30A-DIAG-01: fixed diagnostic labels only; never log DSN,
+        # raw exception text, passwords, user identifiers or certificate contents.
+        def report_stage_error(exc, phase):
+            msg=str(exc).lower()
+            state=getattr(exc,'sqlstate',None)
+            state=state if isinstance(state,str) and re.fullmatch(r'[A-Z0-9]{5}',state) else 'none'
+            if 'root certificate file' in msg or 'could not read root certificate' in msg or 'could not load root certificate' in msg or 'could not open certificate' in msg:
+                reason='ca_file_missing_or_unreadable'
+            elif 'certificate' in msg or 'ssl error' in msg or 'tls error' in msg or 'ssl connection' in msg:
+                reason='tls_or_certificate'
+            elif 'unsupported or invalid secret format' in msg or 'eauthquery' in msg:
+                reason='pooler_auth_query'
+            elif 'tenant or user not found' in msg or 'tenant not found' in msg:
+                reason='pooler_tenant_or_user'
+            elif state=='28P01' or 'password authentication failed' in msg or 'authentication failed' in msg or 'wrong password' in msg or 'invalid password' in msg:
+                reason='authentication_failed'
+            elif 'startup parameter' in msg or 'startup option' in msg or 'unsupported parameter' in msg:
+                reason='startup_options'
+            elif 'timeout' in msg or 'timed out' in msg:
+                reason='timeout'
+            elif 'could not translate host' in msg or 'name or service not known' in msg or 'name resolution' in msg:
+                reason='dns'
+            elif 'connection refused' in msg or 'network is unreachable' in msg or 'no route to host' in msg or 'server closed the connection' in msg:
+                reason='network_or_pooler'
+            elif 'stage reader role required' in msg:
+                reason='role_guard'
+            elif 'stage read-only required' in msg:
+                reason='read_only_guard'
+            elif state=='42501' or 'permission denied' in msg:
+                reason='permission_denied'
+            elif state=='42P01' or 'relation' in msg and 'does not exist' in msg:
+                reason='table_or_search_path'
+            elif 'invalid connection option' in msg or 'invalid dsn' in msg or 'invalid uri' in msg:
+                reason='dsn_format'
+            else:
+                reason='unclassified'
+            print('DEALS-30A-DIAG phase='+phase+' reason='+reason+' sqlstate='+state,flush=True)
+        try:
+            conn=psycopg.connect(os.environ['MADLOBA_DEALS_PG_DSN'],
+                row_factory=dict_row, autocommit=True, connect_timeout=4,
+                sslmode='verify-full',
+                options='-c search_path=pg_catalog,madloba_deals_stage -c default_transaction_read_only=on -c statement_timeout=4000 -c lock_timeout=1000')
+        except Exception as exc:
+            report_stage_error(exc,'connect')
+            raise
         try:
             role=conn.execute("SELECT current_user AS role, rolsuper, rolbypassrls, rolcreaterole, rolcreatedb FROM pg_catalog.pg_roles WHERE rolname=current_user").fetchone()
             if not role or role['role']!='madloba_deals_stage_reader' or any(role[k] for k in ('rolsuper','rolbypassrls','rolcreaterole','rolcreatedb')):
@@ -24301,7 +24343,8 @@ def _md28b_create_pilot():
             if conn.execute("SHOW transaction_read_only").fetchone()['transaction_read_only']!='on':
                 raise RuntimeError('stage read-only required')
             return StageConnection(conn)
-        except Exception:
+        except Exception as exc:
+            report_stage_error(exc,'role_checks')
             conn.close()
             raise
 
