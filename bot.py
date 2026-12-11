@@ -24278,15 +24278,87 @@ def _md28b_create_pilot():
     def backend():
         return os.getenv('MADLOBA_DEALS_BACKEND','demo').strip().lower()
 
+    # DEALS-30B-06: per-worker bounded idle pool. Gateway SLOTS limits
+    # concurrent Deals requests to two; each handler leases at most one connection.
+    # No shared connection across threads, no change to Market or credentials.
+    import threading as _stage_threading, time as _stage_time
+    _stage_idle=[]
+    _stage_lock=_stage_threading.Lock()
+    _STAGE_IDLE_MAX=2
+    _STAGE_IDLE_TTL=45.0
+    _STAGE_LIFETIME=300.0
+
+    def _stage_close(conn):
+        try: conn.close()
+        except Exception: pass
+
+    def _stage_usable(conn):
+        return (not conn.closed and not conn.broken and conn.autocommit
+                and int(conn.info.transaction_status)==0)
+
+    def _stage_prune(now,dsn):
+        # Called only with _stage_lock held.
+        stale=[]
+        for entry in _stage_idle[:]:
+            conn,born,last,key=entry
+            if key!=dsn or now-last>=_STAGE_IDLE_TTL or now-born>=_STAGE_LIFETIME or not _stage_usable(conn):
+                _stage_idle.remove(entry);stale.append(conn)
+        return stale
+
+    def _stage_acquire(dsn, fresh=False):
+        started=_stage_time.perf_counter();now=_stage_time.monotonic()
+        with _stage_lock:
+            stale=_stage_prune(now,dsn)
+            entry=_stage_idle.pop() if _stage_idle and not fresh else None
+        for conn in stale:_stage_close(conn)
+        if entry is None:
+            conn=_stage_new(dsn);born=_stage_time.monotonic();mode='new'
+        else:
+            conn,born,_,_=entry;mode='reuse'
+        print('PERF deals_pg_acquire ms=%.1f mode=%s'%((_stage_time.perf_counter()-started)*1000,mode),flush=True)
+        return conn,born,mode=='reuse'
+
+    def _stage_release(conn,born,dsn,failed):
+        now=_stage_time.monotonic()
+        with _stage_lock:
+            stale=_stage_prune(now,dsn)
+            if (not failed and _stage_usable(conn) and now-born<_STAGE_LIFETIME
+                    and len(_stage_idle)<_STAGE_IDLE_MAX):
+                _stage_idle.append((conn,born,now,dsn))
+            else:stale.append(conn)
+        for item in stale:_stage_close(item)
+
     class StageConnection:
-        def __init__(self, conn): self.conn=conn
+        def __init__(self, dsn):
+            self.dsn=dsn;self.conn,self.born,self.reused=_stage_acquire(dsn)
+            self.failed=False;self.first=True
         def execute(self, sql, params=()):
             # Only fixed internal SQL and parameter placeholders are converted.
             sql=sql.replace('instr(', 'strpos(').replace('?', '%s')
-            return self.conn.execute(sql, params)
-        def close(self): self.conn.close()
+            if self.conn is None:raise RuntimeError('stage lease closed')
+            first=self.first;self.first=False
+            try:return self.conn.execute(sql, params)
+            except Exception as exc:
+                self.failed=True
+                state=getattr(exc,'sqlstate',None) or ''
+                # A pooled socket may have been closed by the remote pooler.
+                # Retry only the first read on a broken/connection-failure socket;
+                # never retry permission, statement timeout or SQL errors.
+                if not (first and self.reused and (self.conn.closed or self.conn.broken or state.startswith('08'))):raise
+                _stage_close(self.conn);self.conn=None
+                print('PERF deals_pg_reconnect reason=stale_connection',flush=True)
+                self.conn,self.born,self.reused=_stage_acquire(self.dsn,fresh=True)
+                result=self.conn.execute(sql,params)
+                self.failed=False
+                return result
+        def close(self):
+            conn=self.conn;self.conn=None
+            if conn is not None:_stage_release(conn,self.born,self.dsn,self.failed)
 
     def connect_stage():
+        return StageConnection(os.environ['MADLOBA_DEALS_PG_DSN'])
+
+    def _stage_new(dsn):
         import psycopg
         import re
         from psycopg.rows import dict_row
@@ -24329,7 +24401,7 @@ def _md28b_create_pilot():
                 reason='unclassified'
             print('DEALS-30A-DIAG phase='+phase+' reason='+reason+' sqlstate='+state,flush=True)
         try:
-            conn=psycopg.connect(os.environ['MADLOBA_DEALS_PG_DSN'],
+            conn=psycopg.connect(dsn,
                 row_factory=dict_row, autocommit=True, connect_timeout=4,
                 sslmode='verify-full',
                 options='-c search_path=pg_catalog,madloba_deals_stage -c default_transaction_read_only=on -c statement_timeout=4000 -c lock_timeout=1000')
@@ -24342,7 +24414,7 @@ def _md28b_create_pilot():
                 raise RuntimeError('stage reader role required')
             if conn.execute("SHOW transaction_read_only").fetchone()['transaction_read_only']!='on':
                 raise RuntimeError('stage read-only required')
-            return StageConnection(conn)
+            return conn
         except Exception as exc:
             report_stage_error(exc,'role_checks')
             conn.close()
@@ -24549,7 +24621,9 @@ def _md28b_create_pilot():
                         print('DEALS-29M open auth rejected',flush=True)
                         return r('403 Forbidden',{'error':'pilot access denied'})
                     # Check database before navigating away from Market.
+                    started=time.perf_counter()
                     with closing(server.connect(DB)) as c:c.execute('SELECT id FROM offers LIMIT 1').fetchone()
+                    print('PERF deals_open_check ms=%.1f backend=%s'%((time.perf_counter()-started)*1000,backend()),flush=True)
                     cookie=f'{COOKIE}={issue(uid,cfg[0])}; Max-Age={TTL}; Path=/deals; HttpOnly; Secure; SameSite=Strict'
                     return r('200 OK',{'ready':True,'user_id':uid},extra=[('Set-Cookie',cookie)])
                 if method!='GET':return r('405 Method Not Allowed',{'error':'read only'},extra=[('Allow','GET')])
