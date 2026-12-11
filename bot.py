@@ -24496,7 +24496,57 @@ def _md28b_create_pilot():
         print('PERF deals_bootstrap ms=%.1f items=%d backend=%s'%((time.perf_counter()-started)*1000,len(offers['items']),backend()),flush=True)
         return result
 
-    server = types.SimpleNamespace(connect=connect, query=query, bootstrap=bootstrap, labels=labels, VERSION=VERSION, LANGS=LANGS)
+    # DEALS-30B-09: short, bounded, per-worker cache of the common first page.
+    # Only shared read-only catalogue data, never tokens, HTML, user state or arbitrary searches.
+    # Gateway authenticates each request BEFORE reaching this wrapper.
+    _bootstrap_cache={}
+    _bootstrap_cache_lock=_stage_threading.Lock()
+    _BOOTSTRAP_CACHE_TTL=20.0
+    _BOOTSTRAP_CACHE_MAX=16
+    _BOOTSTRAP_CACHE_BYTES=256*1024
+    def cached_bootstrap(db,args):
+        started=time.perf_counter()
+        defaults={'q':'','store':'','scope':'','category':'','sort':'default','offset':'0','limit':'24'}
+        allowed=set(defaults)|{'lang','city'}
+        if set(args)-allowed or any(len(v)!=1 for v in args.values()):
+            return bootstrap(db,args)
+        lang=args.get('lang',['ru'])[0];city=args.get('city',['all'])[0]
+        if (lang not in LANGS or city not in ('all','Batumi','Tbilisi','Kutaisi')
+                or any(args.get(k,[v])[0]!=v for k,v in defaults.items())):
+            return bootstrap(db,args)
+        mode=backend()
+        # Distinguish database configuration changes without retaining DSN text in cache keys.
+        if mode=='postgres' and not config():raise RuntimeError('stage disabled')
+        fingerprint=hashlib.sha256(os.getenv('MADLOBA_DEALS_PG_DSN','').encode()).digest() if mode=='postgres' else b''
+        key=(mode,fingerprint,lang,city)
+        with _bootstrap_cache_lock:
+            now=time.monotonic()
+            for k,(expiry,_) in list(_bootstrap_cache.items()):
+                if expiry<=now:del _bootstrap_cache[k]
+            entry=_bootstrap_cache.get(key)
+        if entry is not None:
+            result=json.loads(entry[1])
+            print('PERF deals_bootstrap_cache ms=%.1f mode=hit items=%d backend=%s'%((time.perf_counter()-started)*1000,len(result['offers']['items']),mode),flush=True)
+            return result
+        # Normalize missing defaults so equivalent requests have identical response semantics.
+        canonical={k:[v] for k,v in defaults.items()};canonical.update(lang=[lang],city=[city])
+        fresh_started=time.monotonic()
+        result=bootstrap(db,canonical)
+        payload=json.dumps(result,ensure_ascii=False,separators=(',',':')).encode()
+        # No stale-on-error, no unbounded cache. Expiry is measured from query start.
+        expiry=fresh_started+_BOOTSTRAP_CACHE_TTL
+        with _bootstrap_cache_lock:
+            now=time.monotonic()
+            if len(payload)<=_BOOTSTRAP_CACHE_BYTES and expiry>now:
+                current=_bootstrap_cache.get(key)
+                if current is None or current[0]<=expiry:
+                    if key not in _bootstrap_cache and len(_bootstrap_cache)>=_BOOTSTRAP_CACHE_MAX:
+                        del _bootstrap_cache[min(_bootstrap_cache,key=lambda k:_bootstrap_cache[k][0])]
+                    _bootstrap_cache[key]=(expiry,payload)
+        print('PERF deals_bootstrap_cache ms=%.1f mode=miss items=%d backend=%s'%((time.perf_counter()-started)*1000,len(result['offers']['items']),mode),flush=True)
+        return result
+
+    server = types.SimpleNamespace(connect=connect, query=query, bootstrap=cached_bootstrap, labels=labels, VERSION=VERSION, LANGS=LANGS)
 
     """Optional, closed pilot. All non-Deals WSGI traffic is delegated unchanged."""
     import base64, hashlib, hmac, json, os, re, threading, time
