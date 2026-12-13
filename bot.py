@@ -13511,6 +13511,7 @@ function closeCityMulti(){cityDraft=null;updateCityMultiCount();$('cityMultiModa
 function applyCityMulti(){if(!cityDraft||!cityDraft.length)return;state.selectedCities=Array.from(new Set(cityDraft)).filter(x=>allCitySlugs.includes(x));if(!state.selectedCities.length)return;cityDraft=null;state.city=state.selectedCities.length===1?state.selectedCities[0]:'all';localStorage.setItem('mm_selected_cities',JSON.stringify(state.selectedCities));localStorage.setItem('mm_city',state.city);$('citySelect').value=state.city;updateCityMultiCount();updateBestCityLabel();state.page=0;state.cursorIds=[null];state.filters={deal:'',sub:'',min_price:'',max_price:'',rooms:'',min_area:'',max_area:'',district:'',make:'',model:'',min_year:'',max_year:'',min_mileage:'',max_mileage:'',condition:'',pet_age:'',pet_breed:'',pet_gender:''};updateFilterVisibility();closeCityMulti();load(true);}
 const MM_LEGAL_WORDS={"ru": ["Я принимаю условия использования и понимаю, что указанные контакты будут доступны публично в каталоге и Telegram-канале.", "Запрос на удаление персональных данных", "Не удалось сохранить принятие условий. Попробуйте позже."], "en": ["I accept the terms of use and understand that the supplied contact details will be public in the catalog and Telegram channel.", "Personal data deletion request", "Could not save acceptance. Please try again later."], "ka": ["ვეთანხმები გამოყენების პირობებს და მესმის, რომ მითითებული საკონტაქტო მონაცემები საჯაროდ გამოჩნდება კატალოგსა და Telegram არხში.", "პერსონალური მონაცემების წაშლის მოთხოვნა", "თანხმობის შენახვა ვერ მოხერხდა. სცადეთ მოგვიანებით."], "uk": ["Я приймаю умови використання та розумію, що вказані контакти будуть публічними в каталозі й Telegram-каналі.", "Запит на видалення персональних даних", "Не вдалося зберегти прийняття умов. Спробуйте пізніше."]};
 for(const [lang,labels] of Object.entries({"ru":["Цена и контакты сохранены. Предыдущая правка уже ожидает модерации.","Цена и контакты сохранены. Не удалось отправить описание на проверку.","Цена и контакты сохранены. Описание отправлено на проверку."],"en":["Price and contact details saved. A previous edit is awaiting moderation.","Price and contact details saved. Could not submit the description for review.","Price and contact details saved. Description submitted for review."],"ka":["ფასი და საკონტაქტო მონაცემები შენახულია. წინა ცვლილება უკვე ელოდება მოდერაციას.","ფასი და საკონტაქტო მონაცემები შენახულია. აღწერის შემოწმებაზე გაგზავნა ვერ მოხერხდა.","ფასი და საკონტაქტო მონაცემები შენახულია. აღწერა გაგზავნილია შესამოწმებლად."],"uk":["Ціну та контакти збережено. Попередня правка вже очікує модерації.","Ціну та контакти збережено. Не вдалося надіслати опис на перевірку.","Ціну та контакти збережено. Опис надіслано на перевірку."]})){[I18N[lang].owner_edit_pending,I18N[lang].owner_edit_description_failed,I18N[lang].owner_edit_description_sent]=labels;}
+for(const [key,values] of Object.entries({"ownerPhone": ["Мобильный номер в формате +9955XXXXXXXX", "Use +9955XXXXXXXX", "ფორმატი +9955XXXXXXXX", "Формат +9955XXXXXXXX"], "ownerCleanup": ["Снято с публикации. Удаление в Telegram не подтверждено. Обратитесь в поддержку.", "Archived. Telegram removal unconfirmed. Contact support.", "დაარქივდა. Telegram-ში წაშლა არ დადასტურდა. მიმართეთ მხარდაჭერას.", "Знято з публікації. Видалення в Telegram не підтверджено. Зверніться до підтримки."], "ownerLength": ["Описание для проверки должно содержать от 1 до 3000 символов", "Use 1 to 3000 characters for review", "აღწერა უნდა შეიცავდეს 1–3000 სიმბოლოს", "Опис для перевірки має містити 1–3000 символів"], "ownerSync": ["Данные сохранены. Пост Telegram не обновлён. Повторите сохранение.", "Saved. Telegram update failed. Save again.", "შენახულია. Telegram არ განახლდა. ხელახლა შეინახეთ.", "Збережено. Telegram не оновлено. Збережіть ще раз."]}))['ru','en','ka','uk'].forEach((lang,i)=>I18N[lang][key]=values[i]);
 function t(k){if(k==='support_topic_privacy_delete')return (MM_LEGAL_WORDS[state.lang]||MM_LEGAL_WORDS.ru)[1];return (I18N[state.lang]&&I18N[state.lang][k])||I18N.ru[k]||k}
 let mmCatalogView='grid';
 try{if(localStorage.getItem('mm_catalog_view_v1')==='wide')mmCatalogView='wide'}catch(e){}
@@ -13775,7 +13776,7 @@ function bindHomeRedesign(){bindCategoryCarouselArrows();const more=$('quickMore
 function bindPopular(){document.querySelectorAll('.popular-card').forEach(b=>b.onclick=()=>{state.q='';$('search').value='';showHome(false);mmEstateEnter(b.dataset.cat);state.category=b.dataset.cat;$('backBtn').classList.add('show');updateFilterVisibility();load(true)});if($('popularAll'))$('popularAll').onclick=()=>{state.q='';$('search').value='';showHome(false);state.category='';$('backBtn').classList.remove('show');updateFilterVisibility();load(true)};}
 const FIELD_LABELS={
  rooms:['🛏',{ru:'Комнаты',en:'Rooms',ka:'ოთახები'}],rooms_count:['🛏',{ru:'Комнаты',en:'Rooms',ka:'ოთახები'}],area:['📐',{ru:'Площадь',en:'Area',ka:'ფართობი'}],floor:['🏢',{ru:'Этаж',en:'Floor',ka:'სართული'}],total_floors:['🏢',{ru:'Этажей в здании',en:'Total floors',ka:'სართულები'}],property_type:['🏠',{ru:'Тип недвижимости',en:'Property type',ka:'უძრავი ქონების ტიპი'}],object_type:['📌',{ru:'Тип объекта',en:'Object type',ka:'ობიექტის ტიპი'}],renovation:['🛠',{ru:'Ремонт',en:'Renovation',ka:'რემონტი'}],building_type:['🏗',{ru:'Тип здания',en:'Building type',ka:'შენობის ტიპი'}],land_area:['🌳',{ru:'Площадь участка',en:'Land area',ka:'მიწის ფართობი'}],heating:['🔥',{ru:'Отопление',en:'Heating',ka:'გათბობა'}],utilities:['🔌',{ru:'Коммуникации',en:'Utilities',ka:'კომუნიკაციები'}],
- make_model:['🚗',{ru:'Марка и модель',en:'Make and model',ka:'მარკა და მოდელი'}],make:['🚗',{ru:'Марка',en:'Make',ka:'მარკა'}],model:['🚘',{ru:'Модель',en:'Model',ka:'მოდელი'}],year:['📅',{ru:'Год выпуска',en:'Year',ka:'გამოშვების წელი'}],mileage:['🛣',{ru:'Пробег',en:'Mileage',ka:'გარბენი'}],color:['🎨',{ru:'Цвет',en:'Color',ka:'ფერი'}],drivetrain:['⚙️',{ru:'Привод',en:'Drivetrain',ka:'ამძრავი'}],engine_volume:['🔧',{ru:'Объём двигателя',en:'Engine displacement',ka:'ძრავის მოცულობა'}],fuel_type:['⛽',{ru:'Тип топлива',en:'Fuel type',ka:'საწვავის ტიპი'}],fuel:['⛽',{ru:'Топливо',en:'Fuel',ka:'საწვავი'}],transmission:['⚙️',{ru:'Коробка передач',en:'Transmission',ka:'გადაცემათა კოლოფი'}],engine:['🔧',{ru:'Двигатель',en:'Engine',ka:'ძრავი'}],engine_volume:['🔧',{ru:'Объём двигателя',en:'Engine size',ka:'ძრავის მოცულობა'}],body_type:['🚙',{ru:'Тип кузова',en:'Body type',ka:'ძარის ტიპი'}],owners:['👤',{ru:'Владельцы',en:'Owners',ka:'მფლობელები'}],steering_wheel:['🛞',{ru:'Руль',en:'Steering wheel',ka:'საჭე'}],
+ make_model:['🚗',{ru:'Марка и модель',en:'Make and model',ka:'მარკა და მოდელი'}],make:['🚗',{ru:'Марка',en:'Make',ka:'მარკა'}],model:['🚘',{ru:'Модель',en:'Model',ka:'მოდელი'}],year:['📅',{ru:'Год выпуска',en:'Year',ka:'გამოშვების წელი'}],mileage:['🛣',{ru:'Пробег',en:'Mileage',ka:'გარბენი'}],color:['🎨',{ru:'Цвет',en:'Color',ka:'ფერი'}],drivetrain:['⚙️',{ru:'Привод',en:'Drivetrain',ka:'ამძრავი'}],engine_volume:['🔧',{ru:'Объём двигателя',en:'Engine displacement',ka:'ძრავის მოცულობა'}],fuel_type:['⛽',{ru:'Тип топлива',en:'Fuel type',ka:'საწვავის ტიპი'}],fuel:['⛽',{ru:'Топливо',en:'Fuel',ka:'საწვავი'}],transmission:['⚙️',{ru:'Коробка передач',en:'Transmission',ka:'გადაცემათა კოლოფი'}],engine:['🔧',{ru:'Двигатель',en:'Engine',ka:'ძრავი'}],body_type:['🚙',{ru:'Тип кузова',en:'Body type',ka:'ძარის ტიპი'}],owners:['👤',{ru:'Владельцы',en:'Owners',ka:'მფლობელები'}],steering_wheel:['🛞',{ru:'Руль',en:'Steering wheel',ka:'საჭე'}],
  brand_model:['📱',{ru:'Марка и модель',en:'Make and model',ka:'მარკა და მოდელი'}],brand:['🏷',{ru:'Бренд',en:'Brand',ka:'ბრენდი'}],product_name:['📦',{ru:'Товар',en:'Product',ka:'პროდუქტი'}],memory:['💾',{ru:'Память',en:'Storage',ka:'მეხსიერება'}],storage:['💾',{ru:'Память',en:'Storage',ka:'მეხსიერება'}],ram:['🧠',{ru:'Оперативная память',en:'RAM',ka:'ოპერატიული მეხსიერება'}],screen_size:['📺',{ru:'Диагональ экрана',en:'Screen size',ka:'ეკრანის ზომა'}],condition:['✨',{ru:'Состояние',en:'Condition',ka:'მდგომარეობა'}],warranty:['🛡',{ru:'Гарантия',en:'Warranty',ka:'გარანტია'}],dimensions:['📏',{ru:'Размеры',en:'Dimensions',ka:'ზომები'}],
  age:['👶',{ru:'Возраст',en:'Age',ka:'ასაკი'}],breed:['🐾',{ru:'Порода',en:'Breed',ka:'ჯიში'}],gender:['🐾',{ru:'Пол',en:'Sex',ka:'სქესი'}],service:['🛠',{ru:'Вид услуги',en:'Service type',ka:'სერვისის ტიპი'}],service_name:['🛠',{ru:'Услуга',en:'Service',ka:'სერვისი'}],experience:['⭐',{ru:'Опыт',en:'Experience',ka:'გამოცდილება'}],requirements:['📋',{ru:'Требования',en:'Requirements',ka:'მოთხოვნები'}],job_title:['💼',{ru:'Должность',en:'Position',ka:'პოზიცია'}],vacancy:['💼',{ru:'Вакансия',en:'Vacancy',ka:'ვაკანსია'}],salary:['💵',{ru:'Зарплата',en:'Salary',ka:'ხელფასი'}],schedule:['🕒',{ru:'График',en:'Schedule',ka:'გრაფიკი'}],work_format:['💻',{ru:'Формат работы',en:'Work format',ka:'სამუშაო ფორმატი'}],employment_type:['📋',{ru:'Тип занятости',en:'Employment type',ka:'დასაქმების ტიპი'}],payment_type:['💳',{ru:'Оплата',en:'Payment',ka:'ანაზღაურება'}],
  district:['📍',{ru:'Район',en:'District',ka:'რაიონი'}],address:['📍',{ru:'Адрес',en:'Address',ka:'მისამართი'}],subtype:['📂',{ru:'Тип',en:'Type',ka:'ტიპი'}],category_detail:['📂',{ru:'Категория',en:'Category',ka:'კატეგორია'}]
@@ -14504,12 +14505,12 @@ function mmObserveStats(){
 }
 
 async function loadMine(){const seq=++mineRequestSeq;setActiveNav('mine');showView('mineView');const list=$('mineList');mmMineTabsRefresh();if(mmMineRenderedTab!==mmMineTab){pauseMineThumbnails();list.innerHTML='';mmMineRenderedTab=mmMineTab;}const hadCards=!!list.querySelector('.mine-card');if(!hadCards)list.innerHTML='<div class="empty">'+t('my_loading')+'</div>';try{const r=await apiFetch('/api/my-listings?tab='+encodeURIComponent(mmMineTab));if(seq!==mineRequestSeq)return;if(r.status===401){pauseMineThumbnails();list.innerHTML=`<div class="empty">${t('login_telegram')}</div>`;mineLoadedAt=0;return}if(!r.ok)throw 0;const data=await r.json();if(seq!==mineRequestSeq)return;const scrollY=window.scrollY;const nextItems=data.items||[];mineDetailPreviewCache=new Map(nextItems.map(x=>[String(x.id),x]));mineLoadedAt=Date.now();if(!nextItems.length){pauseMineThumbnails();list.innerHTML=`<div class="empty">${mmMineEmpty()}</div>`;return}const nextMarkup=nextItems.map(mineCard).join('');if(list.innerHTML!==nextMarkup){pauseMineThumbnails();list.innerHTML=nextMarkup;}resumeMineThumbnails();mmObserveStats();document.querySelectorAll('#mineList .mine-card').forEach(card=>{const id=card.dataset.id;card.querySelectorAll('[data-action]').forEach(btn=>btn.onclick=e=>{e.stopPropagation();const a=btn.dataset.action;if(a==='open')openDetail(id);if(a==='edit')openEdit(id);if(a==='renew')renewMine(id);if(a==='unpublish')unpublishMine(id);if(a==='sold')mmCompleteMine(id,btn);if(a==='republish')republishMine(id);if(a==='delete')deleteMine(id)})});if(hadCards&&$('mineView').classList.contains('show'))window.scrollTo(0,scrollY)}catch(e){if(seq!==mineRequestSeq)return;if(!hadCards)list.innerHTML=`<div class="empty">${t('my_fail')}</div>`;else toast(t('my_fail'))}}
-async function openEdit(id){try{const r=await apiFetch('/api/my-listing/'+encodeURIComponent(id));if(!r.ok)throw 0;const x=await r.json();const districtChoices=(String(x.city_slug||'batumi').toLowerCase()==='tbilisi'?[['vake','Ваке'],['saburtalo','Сабуртало'],['vera','Вера'],['mtatsminda','Мтацминда'],['didube','Дидубе'],['gldani','Глдани'],['isani','Исани'],['samgori','Самгори'],['dighomi','Дигоми']]:[['old_batumi','Старый Батуми'],['new_boulevard','Новый Бульвар'],['khimshiashvili','Химшиашвили'],['bagrationi','Багратиони'],['angisa','Ангиса'],['airport','Аэропорт'],['gonio','Гонио'],['kvariati','Квариати'],['makhinjauri','Махинджаури']]);showView('mineView');if(String(x.status||'').toLowerCase()==='published'){$('mineList').innerHTML=`<div class="edit-panel"><div class="edit-title">✏️ Редактирование объявления</div><p style="font-size:14px;color:#657184;margin:8px 0 16px">Цена и телефон обновляются сразу. Изменённое описание отправляется на проверку; до одобрения покупатели видят прежний текст. Фотографии — через поддержку.</p><div class="edit-field"><label>${t('price')}</label><input id="editPrice" style="font-size:16px" inputmode="decimal" value="${esc(String(x.price??'').replace(/\.0+$/,'').replace(/\B(?=(\d{3})+(?!\d))/g,' '))}"></div>${isRental(x)?rentSelect('editRentPeriod',rentPeriod(x),!!rentPeriod(x)):''}<div class="edit-field"><label>${t('currency')}</label><select id="editCurrency" style="font-size:16px"><option value="USD" ${String(x.currency).toUpperCase()==='USD'?'selected':''}>USD ($)</option><option value="GEL" ${String(x.currency).toUpperCase()==='GEL'?'selected':''}>GEL (₾)</option></select></div><div class="edit-field"><label>Телефон (необязательно)</label><input id="editPhone" style="font-size:16px" inputmode="tel" autocomplete="tel" placeholder="+995 5XX XX XX XX" value="${esc(x.phone||'')}"></div><div class="edit-field"><label>Описание · после проверки</label><textarea id="editProposedDescription" style="font-size:16px;min-height:110px">${esc(x.description||'')}</textarea><small style="display:block;color:#64748b;margin-top:6px">Если изменишь текст, он отправится на модерацию. Текущий текст останется опубликованным.</small></div><div class="edit-actions"><button class="edit-cancel" id="editCancel">${t('cancel')}</button><button class="edit-save" id="editSave">${t('save')}</button></div></div>`;$('editCancel').onclick=loadMine;$('editSave').onclick=async()=>{const btn=$('editSave');const phone=String($('editPhone').value||'').replace(/[\s()\-]/g,'');if(phone&&!/^\+9955\d{8}$/.test(phone)){toast('Телефон: +995 и 9 цифр');return;}btn.disabled=true;btn.textContent=t('loading');try{const rr=await apiFetch('/api/my-listing/'+encodeURIComponent(id),{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({price:$('editPrice').value.replace(/\s/g,''),currency:$('editCurrency').value,phone,...($('editRentPeriod')?.value?{rent_period:$('editRentPeriod').value}:{})})});if(!rr.ok){const er=await rr.json().catch(()=>({}));throw new Error(er.detail||er.error||'save_failed')}const proposed=$('editProposedDescription').value.trim();if(proposed!==String(x.description||'').trim()){const pr=await apiFetch('/api/my-listing/'+encodeURIComponent(id)+'/description-change',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({description:proposed})});if(!pr.ok){const pe=await pr.json().catch(()=>({}));toast(t(pe.error==='already_pending'?'owner_edit_pending':'owner_edit_description_failed'));return;}toast(t('owner_edit_description_sent'));}else{toast(t('save_ok'));}await loadMine()}catch(e){toast(e.message&&e.message!=='save_failed'?e.message:t('save_fail'))}finally{btn.disabled=false;btn.textContent=t('save')}};return;}$('mineList').innerHTML=`<div class="edit-panel"><div class="edit-title">✏️ ${t('edit')}</div><div class="edit-field"><label>${t('description')}</label><textarea id="editDescription">${esc(x.description||'')}</textarea></div><div class="edit-field"><label>${t('price')}</label><input id="editPrice" inputmode="decimal" value="${esc(x.price||'')}"></div>${isRental(x)?rentSelect('editRentPeriod',rentPeriod(x),!!rentPeriod(x)):''}<div class="edit-field"><label>${t('currency')}</label><select id="editCurrency">${!['USD','GEL'].includes(String(x.currency||'').toUpperCase())?'<option value="" selected disabled>Выберите валюту</option>':''}<option value="USD" ${String(x.currency).toUpperCase()==='USD'?'selected':''}>USD ($)</option><option value="GEL" ${String(x.currency).toUpperCase()==='GEL'?'selected':''}>GEL (₾)</option></select></div><div class="edit-field"><label>${t('address')}</label><input id="editAddress" value="${esc(x.address||'')}"></div>${x.category_key==='realestate'?`<div class="edit-field"><label>${t('district')}</label><select id="editDistrictKey"><option value="">Не указывать район</option>${districtChoices.map(([v,l])=>`<option value="${v}" ${String(x.district_key||'')===v?'selected':''}>${l}</option>`).join('')}</select></div>`:''}<div class="edit-field"><label>${t('phone')}</label><input id="editPhone" inputmode="tel" autocomplete="tel" placeholder="+995 XXX XX XX XX" value="${esc(x.phone||'')}"><small style="display:block;color:#778197;margin-top:6px">Формат Грузии: +995 и 9 цифр. Пример: +995 XXX XX XX XX</small></div><div class="edit-field"><label>${t('whatsapp')}</label><input id="editWhatsapp" value="${esc(x.whatsapp||'')}"></div><div class="edit-field"><label>${t('telegram')}</label><input id="editTelegram" value="${esc(x.telegram||'')}"></div><div class="edit-actions"><button class="edit-cancel" id="editCancel">${t('cancel')}</button><button class="edit-save" id="editSave">${t('save')}</button></div></div>`;$('editCancel').onclick=loadMine;$('editSave').onclick=async()=>{const rawPhone=String($('editPhone').value||'').trim();if(rawPhone){const compactPhone=rawPhone.replace(/[\s()\-]/g,'');if(!/^\+9955\d{8}$/.test(compactPhone)){toast('Телефон: формат +995 и 9 цифр. Пример: +995 XXX XX XX XX');return;}$('editPhone').value=compactPhone;}const payload={...($('editRentPeriod')?.value?{rent_period:$('editRentPeriod').value}:{}),description:$('editDescription').value,price:$('editPrice').value,currency:$('editCurrency').value,address:$('editAddress').value,phone:$('editPhone').value,whatsapp:$('editWhatsapp').value,telegram:$('editTelegram').value,...(document.getElementById('editDistrictKey')?{district_key:$('editDistrictKey').value}:{})};$('editSave').disabled=true;$('editSave').textContent=t('loading');try{const rr=await apiFetch('/api/my-listing/'+encodeURIComponent(id),{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});if(!rr.ok){const er=await rr.json().catch(()=>({}));throw new Error(er.detail||er.error||'save_failed')}toast(t('save_ok'));await loadMine()}catch(e){toast(e.message && e.message!=='save_failed'?e.message:t('save_fail'));$('editSave').disabled=false;$('editSave').textContent=t('save')}}}catch(e){toast(t('edit_fail'))}}
+async function openEdit(id){try{const r=await apiFetch('/api/my-listing/'+encodeURIComponent(id));if(!r.ok)throw 0;const x=await r.json();const districtChoices=(String(x.city_slug||'batumi').toLowerCase()==='tbilisi'?[['vake','Ваке'],['saburtalo','Сабуртало'],['vera','Вера'],['mtatsminda','Мтацминда'],['didube','Дидубе'],['gldani','Глдани'],['isani','Исани'],['samgori','Самгори'],['dighomi','Дигоми']]:[['old_batumi','Старый Батуми'],['new_boulevard','Новый Бульвар'],['khimshiashvili','Химшиашвили'],['bagrationi','Багратиони'],['angisa','Ангиса'],['airport','Аэропорт'],['gonio','Гонио'],['kvariati','Квариати'],['makhinjauri','Махинджаури']]);showView('mineView');if(String(x.status||'').toLowerCase()==='published'){$('mineList').innerHTML=`<div class="edit-panel"><div class="edit-title">✏️ Редактирование объявления</div><p style="font-size:14px;color:#657184;margin:8px 0 16px">Цена и телефон обновляются сразу. Изменённое описание отправляется на проверку; до одобрения покупатели видят прежний текст. Фотографии — через поддержку.</p><div class="edit-field"><label>${t('price')}</label><input id="editPrice" style="font-size:16px" inputmode="decimal" value="${esc(String(x.price??'').replace(/\.0+$/,'').replace(/\B(?=(\d{3})+(?!\d))/g,' '))}"></div>${isRental(x)?rentSelect('editRentPeriod',rentPeriod(x),!!rentPeriod(x)):''}<div class="edit-field"><label>${t('currency')}</label><select id="editCurrency" style="font-size:16px"><option value="USD" ${String(x.currency).toUpperCase()==='USD'?'selected':''}>USD ($)</option><option value="GEL" ${String(x.currency).toUpperCase()==='GEL'?'selected':''}>GEL (₾)</option></select></div><div class="edit-field"><label>Телефон (необязательно)</label><input id="editPhone" style="font-size:16px" inputmode="tel" autocomplete="tel" placeholder="+995 5XX XX XX XX" value="${esc(x.phone||'')}"></div><div class="edit-field"><label>Описание · после проверки</label><textarea id="editProposedDescription" style="font-size:16px;min-height:110px">${esc(x.description||'')}</textarea><small style="display:block;color:#64748b;margin-top:6px">Если изменишь текст, он отправится на модерацию. Текущий текст останется опубликованным.</small></div><div class="edit-actions"><button class="edit-cancel" id="editCancel">${t('cancel')}</button><button class="edit-save" id="editSave">${t('save')}</button></div></div>`;$('editCancel').onclick=loadMine;$('editSave').onclick=async()=>{const btn=$('editSave');const phone=String($('editPhone').value||'').replace(/[\s()\-]/g,'');if(phone&&!/^\+9955\d{8}$/.test(phone)){toast(t('ownerPhone'));return;}const proposed=$('editProposedDescription').value.trim();if(proposed!==String(x.description||'').trim()&&(!proposed||Array.from(proposed).length>3000)){toast(t('ownerLength'));return;}btn.disabled=true;btn.textContent=t('loading');try{const rr=await apiFetch('/api/my-listing/'+encodeURIComponent(id),{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({price:$('editPrice').value.replace(/\s/g,''),currency:$('editCurrency').value,phone,...($('editRentPeriod')?.value?{rent_period:$('editRentPeriod').value}:{})})});if(!rr.ok){const er=await rr.json().catch(()=>({}));if(er.error==='channel_sync_failed'){toast(t('ownerSync'));return;}throw new Error(er.detail||er.error||'save_failed')}if(proposed!==String(x.description||'').trim()){const pr=await apiFetch('/api/my-listing/'+encodeURIComponent(id)+'/description-change',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({description:proposed})});if(!pr.ok){const pe=await pr.json().catch(()=>({}));toast(t(pe.error==='already_pending'?'owner_edit_pending':'owner_edit_description_failed'));return;}toast(t('owner_edit_description_sent'));}else{toast(t('save_ok'));}await loadMine()}catch(e){toast(e.message&&e.message!=='save_failed'?e.message:t('save_fail'))}finally{btn.disabled=false;btn.textContent=t('save')}};return;}$('mineList').innerHTML=`<div class="edit-panel"><div class="edit-title">✏️ ${t('edit')}</div><div class="edit-field"><label>${t('description')}</label><textarea id="editDescription">${esc(x.description||'')}</textarea></div><div class="edit-field"><label>${t('price')}</label><input id="editPrice" inputmode="decimal" value="${esc(x.price||'')}"></div>${isRental(x)?rentSelect('editRentPeriod',rentPeriod(x),!!rentPeriod(x)):''}<div class="edit-field"><label>${t('currency')}</label><select id="editCurrency">${!['USD','GEL'].includes(String(x.currency||'').toUpperCase())?'<option value="" selected disabled>Выберите валюту</option>':''}<option value="USD" ${String(x.currency).toUpperCase()==='USD'?'selected':''}>USD ($)</option><option value="GEL" ${String(x.currency).toUpperCase()==='GEL'?'selected':''}>GEL (₾)</option></select></div><div class="edit-field"><label>${t('address')}</label><input id="editAddress" value="${esc(x.address||'')}"></div>${x.category_key==='realestate'?`<div class="edit-field"><label>${t('district')}</label><select id="editDistrictKey"><option value="">Не указывать район</option>${districtChoices.map(([v,l])=>`<option value="${v}" ${String(x.district_key||'')===v?'selected':''}>${l}</option>`).join('')}</select></div>`:''}<div class="edit-field"><label>${t('phone')}</label><input id="editPhone" inputmode="tel" autocomplete="tel" placeholder="+995 XXX XX XX XX" value="${esc(x.phone||'')}"><small style="display:block;color:#778197;margin-top:6px">Формат Грузии: +995 и 9 цифр. Пример: +995 XXX XX XX XX</small></div><div class="edit-field"><label>${t('whatsapp')}</label><input id="editWhatsapp" value="${esc(x.whatsapp||'')}"></div><div class="edit-field"><label>${t('telegram')}</label><input id="editTelegram" value="${esc(x.telegram||'')}"></div><div class="edit-actions"><button class="edit-cancel" id="editCancel">${t('cancel')}</button><button class="edit-save" id="editSave">${t('save')}</button></div></div>`;$('editCancel').onclick=loadMine;$('editSave').onclick=async()=>{const rawPhone=String($('editPhone').value||'').trim();if(rawPhone){const compactPhone=rawPhone.replace(/[\s()\-]/g,'');if(!/^\+9955\d{8}$/.test(compactPhone)){toast(t('ownerPhone'));return;}$('editPhone').value=compactPhone;}const payload={...($('editRentPeriod')?.value?{rent_period:$('editRentPeriod').value}:{}),description:$('editDescription').value,price:$('editPrice').value,currency:$('editCurrency').value,address:$('editAddress').value,phone:$('editPhone').value,whatsapp:$('editWhatsapp').value,telegram:$('editTelegram').value,...(document.getElementById('editDistrictKey')?{district_key:$('editDistrictKey').value}:{})};$('editSave').disabled=true;$('editSave').textContent=t('loading');try{const rr=await apiFetch('/api/my-listing/'+encodeURIComponent(id),{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});if(!rr.ok){const er=await rr.json().catch(()=>({}));throw new Error(er.detail||er.error||'save_failed')}toast(t('save_ok'));await loadMine()}catch(e){toast(e.message && e.message!=='save_failed'?e.message:t('save_fail'));$('editSave').disabled=false;$('editSave').textContent=t('save')}}}catch(e){toast(t('edit_fail'))}}
 async function mmCompleteMine(id,btn){const w=mmSoldWords(mineDetailPreviewCache.get(String(id)));if(btn.disabled||!confirm(w.confirm))return;btn.disabled=true;try{const r=await apiFetch('/api/my-listing/'+encodeURIComponent(id)+'/sold',{method:'POST'});if(!r.ok)throw 0;const d=await r.json();toast(w.ok+(d.channel_cleanup_pending?({ru:' · Telegram: требуется удаление администратором',en:' · Telegram: admin cleanup required',ka:' · Telegram: საჭიროა ადმინისტრატორის ჩარევა',uk:' · Telegram: потрібне видалення адміністратором'})[state.lang]||'':''));await loadMine()}catch(e){toast(w.fail)}finally{btn.disabled=false}}
-async function unpublishMine(id){if(!confirm(t('hide_confirm')))return;try{const r=await apiFetch('/api/my-listing/'+encodeURIComponent(id)+'/unpublish',{method:'POST'});if(!r.ok)throw 0;toast(t('hide_ok'));await loadMine()}catch(e){toast(t('hide_fail'))}}
+async function unpublishMine(id){if(!confirm(t('hide_confirm')))return;try{const r=await apiFetch('/api/my-listing/'+encodeURIComponent(id)+'/unpublish',{method:'POST'});if(!r.ok)throw 0;const result=await r.json();toast(t(result.channel_cleanup_pending?'ownerCleanup':'hide_ok'));await loadMine()}catch(e){toast(t('hide_fail'))}}
 async function renewMine(id){if(!confirm('Продлить объявление на 10 дней?'))return;try{const r=await apiFetch('/api/my-listing/'+encodeURIComponent(id)+'/republish',{method:'POST'});if(!r.ok){const er=await r.json().catch(()=>({}));throw new Error(er.error||'renew_failed')}const data=await r.json();toast(data.status==='pending'?mmRepublishPendingText():data.renewed?t('renew_10_days'):t('republish_ok'));await loadMine()}catch(e){toast('Не удалось продлить объявление: '+(e.message||'ошибка'))}}
 function mmRepublishPendingText(){return ({ru:'Объявление отправлено на повторную модерацию',en:'Listing sent for another moderation review',ka:'განცხადება ხელახლა გაიგზავნა მოდერაციაზე',uk:'Оголошення надіслано на повторну модерацію'})[state.lang]||'Listing sent for moderation'}
-async function republishMine(id){if(!confirm(t('republish_confirm')))return;try{const r=await apiFetch('/api/my-listing/'+encodeURIComponent(id)+'/republish',{method:'POST'});if(!r.ok){const er=await r.json().catch(()=>({}));throw new Error(er.error||'republish_failed')}const result=await r.json();toast(result.status==='pending'?mmRepublishPendingText():t('republish_ok'));await loadMine()}catch(e){toast(e.message==='channel_publish_failed'?t('channel_fail'):t('republish_fail'))}}
+async function republishMine(id){if(!confirm(t('republish_confirm')))return;try{const r=await apiFetch('/api/my-listing/'+encodeURIComponent(id)+'/republish',{method:'POST'});if(!r.ok){const er=await r.json().catch(()=>({}));throw new Error(er.error||'republish_failed')}const result=await r.json();toast(result.status==='pending'?mmRepublishPendingText():t('republish_ok'));await loadMine()}catch(e){toast(e.message==='channel_cleanup_pending'?t('ownerCleanup'):e.message==='channel_publish_failed'?t('channel_fail'):t('republish_fail'))}}
 async function deleteMine(id){if(!confirm(t('delete_confirm')))return;try{const r=await apiFetch('/api/my-listing/'+encodeURIComponent(id),{method:'DELETE'});if(!r.ok)throw 0;mineDetailPreviewCache.delete(String(id));const card=Array.from(document.querySelectorAll('#mineList .mine-card')).find(el=>el.dataset.id===String(id));if(card){card.remove();if(!$('mineList').querySelector('.mine-card'))$('mineList').innerHTML=`<div class="empty">${mmMineEmpty()}</div>`;}mineLoadedAt=0;toast(t('delete_ok'))}catch(e){toast(t('delete_fail'))}}
 const mmSearchWords={ru:['Сохранить поиск','Мои подписки','Удалить','Подписок пока нет','Поиск сохранён','Уже сохранён','Максимум 10 подписок','Не удалось выполнить действие','Выберите категорию или введите запрос','Уведомления о новых объявлениях в Telegram'],en:['Save search','My saved searches','Delete','No saved searches','Search saved','Already saved','Maximum 10 searches','Action failed','Choose a category or enter a query','New listing notifications in Telegram'],uk:['Зберегти пошук','Мої підписки','Видалити','Підписок поки немає','Пошук збережено','Вже збережено','Максимум 10 підписок','Не вдалося виконати дію','Оберіть категорію або введіть запит','Сповіщення про нові оголошення в Telegram'],ka:['ძიების შენახვა','ჩემი გამოწერები','წაშლა','გამოწერები ჯერ არ არის','ძიება შენახულია','უკვე შენახულია','მაქსიმუმ 10 გამოწერა','მოქმედება ვერ შესრულდა','აირჩიეთ კატეგორია ან შეიყვანეთ მოთხოვნა','ახალი განცხადებების შეტყობინებები Telegram-ში']};
 function mmSearchWord(i){return (mmSearchWords[state.lang]||mmSearchWords.en)[i]}
@@ -19667,8 +19668,10 @@ def _delete_listing_channel_messages(row):
 
 def _sync_edited_listing_to_channel(row, data):
     """Обновляет пост в Telegram и явно сообщает, если синхронизация не удалась."""
-    if not CHANNEL_USERNAME or not row.get("channel_message_id"):
-        return True
+    if not row.get("channel_message_id"):
+        return not row.get("channel_url")
+    if not CHANNEL_USERNAME:
+        return False
     try:
         text_value = build_listing(data)
         photos = data.get("photos") or []
@@ -20201,40 +20204,83 @@ def mini_app_update_listing(listing_id):
         return jsonify({"error":"not_found"}), 404
     if _mm_republish_pending(row):
         return jsonify({"error":"republish_review_pending"}), 409
-    payload = request.get_json(silent=True) or {}
+    payload = request.get_json(silent=True)
+    allowed = {"price", "currency", "phone", "rent_period"}
+    if not isinstance(payload, dict) or not payload or set(payload) - allowed - {"description","address","district_key","whatsapp","telegram"}:
+        return jsonify({"error":"invalid_payload"}), 400
+    edit_status = str(row.get("status") or "").lower()
+    published = edit_status == "published"
+    if published and set(payload) - allowed:
+        return jsonify({"error":"published_price_phone_only"}), 403
+    if not published and edit_status not in {"archived","sold","pending","rejected"}:
+        return jsonify({"error":"listing_state_changed"}), 409
+    metadata = dict(row.get("metadata") or {}) if isinstance(row.get("metadata"), dict) else {}
+    original = metadata.copy()
+    updates = {}
     if "rent_period" in payload:
-        meta = row.get("metadata") or {}
-        if not isinstance(meta, dict) or meta.get("category_key") != "realestate" or meta.get("type_key") != "rent" or payload["rent_period"] not in ("day", "month"):
-            return jsonify({"error": "invalid_rent_period"}), 400
-    # Published listings: owners may change only the price and currency.
-    # Description/photos/contacts require a separate moderated-change workflow.
-    if str(row.get("status") or "").lower() == "published":
-        if set(payload) - {"price", "currency", "phone", "rent_period"}:
-            return jsonify({"error":"published_price_phone_only"}), 403
-        phone = str(payload.get("phone", row.get("phone") or "")).strip()
-        compact_phone = re.sub(r"[\s()\-]", "", phone)
-        if compact_phone and not re.fullmatch(r"\+9955\d{8}", compact_phone):
-            return jsonify({"error":"invalid_phone", "detail":"Телефон должен быть в формате +995 и ещё 9 цифр."}), 400
-        phone = compact_phone
-        currency = str(payload.get("currency", row.get("currency") or "USD")).upper().strip()
-        if currency not in {"USD", "GEL"}:
+        if metadata.get("category_key") != "realestate" or metadata.get("type_key") != "rent" or payload["rent_period"] not in ("day","month"):
+            return jsonify({"error":"invalid_rent_period"}), 400
+        metadata["details"] = dict(metadata.get("details") or {}, rent_period=payload["rent_period"])
+    if "phone" in payload:
+        if not isinstance(payload["phone"], str):
+            return jsonify({"error":"invalid_phone"}), 400
+        phone = re.sub(r"[\s()\-]", "", payload["phone"])
+        if phone and not re.fullmatch(r"\+9955[0-9]{8}", phone):
+            return jsonify({"error":"invalid_phone"}), 400
+        updates["phone"] = metadata["contact"] = phone
+    if "currency" in payload:
+        currency = str(payload["currency"]).strip().upper()
+        if currency not in {"USD","GEL"}:
             return jsonify({"error":"invalid_currency"}), 400
-        raw_price = str(payload.get("price", "")).strip().replace(",", ".")
+        updates["currency"] = metadata["currency"] = currency
+    if "price" in payload:
+        raw_price = str(payload["price"]).strip().replace(",", ".")
         try:
-            price = float(raw_price)
-        except (ValueError, TypeError):
+            price = float(raw_price) if raw_price or published else None
+        except (ValueError, OverflowError):
             return jsonify({"error":"invalid_price"}), 400
-        if not math.isfinite(price) or price < 0 or price > 100000000:
+        if price is not None and (not math.isfinite(price) or not 0 <= price <= 100000000):
             return jsonify({"error":"invalid_price"}), 400
-        metadata = dict(row.get("metadata") or {}) if isinstance(row.get("metadata"), dict) else {}
-        if "rent_period" in payload:
-            metadata["details"] = dict(metadata.get("details") or {}, rent_period=payload["rent_period"])
-        metadata.update({"price":raw_price, "currency":currency, "contact":phone})
-        updated = supabase_request("PATCH", "listings", params={
-            "id":f"eq.{listing_id}", "user_id":f"eq.{user_id}", "status":"eq.published"
-        }, payload={"price":price, "currency":currency, "phone":phone, "metadata":metadata})
-        if not isinstance(updated, list) or not updated:
-            return jsonify({"error":"db_update_failed"}), 503
+        updates["price"] = price
+        metadata["price"] = raw_price
+    for key, target, limit in (("description","description",5000),("address","district",300),("whatsapp","whatsapp",80),("telegram","telegram",80)):
+        if key in payload:
+            value = payload[key]
+            if not isinstance(value, str) or len(value.strip()) > limit:
+                return jsonify({"error":"invalid_" + key}), 400
+            metadata[target] = value.strip()
+            if key in ("description","address"):
+                updates[key] = metadata[target]
+    if "district_key" in payload:
+        district = str(payload["district_key"] or "").strip().lower()
+        if district and district not in {k for k, _ in realestate_districts_for_data(metadata)}:
+            return jsonify({"error":"invalid_district"}), 400
+        metadata["district_key"] = district or None
+    if edit_status == "archived":
+        def changed(key, value):
+            old = row.get(key)
+            if key == "price" and old is not None:
+                try:
+                    return float(old) != value
+                except (ValueError, TypeError, OverflowError):
+                    return True
+            return old != value if key == "price" else (old or "") != value
+        if any(changed(k,v) for k,v in updates.items()) or any(
+            (metadata.get(k) or "") != (original.get(k) or "")
+            for k in ("whatsapp","telegram","district_key","details","description","district","contact","currency")
+        ):
+            metadata["_mm_republish_checked"] = False
+    filters = {"id":f"eq.{listing_id}", "user_id":f"eq.{user_id}", "status":f"eq.{edit_status}", "republish_lock_at":"is.null"}
+    updated = supabase_request("PATCH","listings",params=filters,payload={**updates,"metadata":metadata})
+    if not isinstance(updated, list):
+        return jsonify({"error":"db_update_failed"}), 503
+    if not updated:
+        return jsonify({"error":"listing_state_changed"}), 409
+    if published:
+        row = {**row, **updates, **updated[0]}
+        raw_price = str(row["price"]) if row.get("price") is not None else metadata.get("price","")
+        currency = row.get("currency") or metadata.get("currency","USD")
+        phone = row.get("phone") if row.get("phone") is not None else metadata.get("contact","")
         edited = dict(metadata)
         edited.update({"price":raw_price, "currency":currency,
                        "description":row.get("description") or metadata.get("description") or "",
@@ -20245,111 +20291,6 @@ def mini_app_update_listing(listing_id):
         if not _sync_edited_listing_to_channel(row, edited):
             return jsonify({"error":"channel_sync_failed",
                             "detail":"Цена сохранена, но пост Telegram не обновился. Повторите сохранение."}), 502
-        return jsonify({"ok":True})
-    edit_status = str(row.get("status") or "").lower()
-    if edit_status not in {"archived", "sold", "pending", "rejected"}:
-        return jsonify({"error": "listing_state_changed"}), 409
-    edit_params = {"id": f"eq.{listing_id}", "user_id": f"eq.{user_id}", "status": f"eq.{edit_status}", "republish_lock_at": "is.null"}
-    description = str(payload.get("description", "")).strip()[:5000]
-    address = str(payload.get("address", "")).strip()[:300]
-    phone = str(payload.get("phone", "")).strip()[:80]
-    # Enforce the same Georgian mobile format on the server as in the Mini App UI.
-    # The client-side check is for convenience; this check also protects direct API calls.
-    compact_phone = re.sub(r"[\s()\-]", "", phone)
-    if compact_phone and not re.fullmatch(r"\+9955\d{8}", compact_phone):
-        return jsonify({"error":"invalid_phone","detail":"Телефон должен быть в формате +995 и ещё 9 цифр."}), 400
-    phone = compact_phone
-    whatsapp = str(payload.get("whatsapp", "")).strip()[:80]
-    telegram = str(payload.get("telegram", "")).strip()[:80]
-    currency = str(payload.get("currency", row.get("currency") or "USD")).upper().strip()
-    if currency not in {"USD", "GEL"}:
-        return jsonify({"error":"invalid_currency"}), 400
-    raw_price = str(payload.get("price", "")).strip().replace(",", ".")
-    price = None
-    if raw_price:
-        try:
-            price = float(raw_price)
-        except ValueError:
-            return jsonify({"error":"invalid_price"}), 400
-        if not math.isfinite(price) or price < 0 or price > 100000000:
-            return jsonify({"error":"invalid_price"}), 400
-
-    metadata = dict(row.get("metadata") or {}) if isinstance(row.get("metadata"), dict) else {}
-    if "rent_period" in payload:
-        metadata["details"] = dict(metadata.get("details") or {}, rent_period=payload["rent_period"])
-    metadata["description"] = description
-    metadata["district"] = address
-    if "district_key" in payload:
-        district_key = str(payload.get("district_key") or "").strip().lower()
-        valid_district_keys = {key for key, _label in realestate_districts_for_data(metadata)}
-        if district_key and district_key not in valid_district_keys:
-            return jsonify({"error":"invalid_district"}), 400
-        metadata["district_key"] = district_key or None
-    metadata["contact"] = phone
-    metadata["whatsapp"] = whatsapp
-    metadata["telegram"] = telegram
-    metadata["currency"] = currency
-    metadata["price"] = raw_price
-    metadata.pop("_telegram_id", None)
-    if edit_status == "archived":
-        previous_metadata = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
-        # Normalise numeric price to avoid treating 100 and 100.00 as different.
-        old_price = row.get("price")
-        try:
-            price_changed = (None if old_price is None else float(old_price)) != price
-        except (TypeError, ValueError, OverflowError):
-            price_changed = True
-        changed = price_changed or any(str(row.get(key) or "") != str(value or "") for key, value in (
-            ("description", description), ("address", address), ("phone", phone), ("currency", currency)))
-        changed = changed or any((previous_metadata.get(key) or "") != (metadata.get(key) or "")
-                                 for key in ("whatsapp", "telegram", "district_key", "details"))
-        if changed:
-            metadata["_mm_republish_checked"] = False
-
-    # Повторно ограничиваем UPDATE владельцем на уровне БД.
-    # Это защита от гонок между проверкой владения и изменением записи.
-    update_payload = {
-        "description": description,
-        "price": price,
-        "currency": currency,
-        "phone": phone,
-        "address": address,
-        "metadata": metadata,
-    }
-
-    updated = supabase_request(
-        "PATCH",
-        "listings",
-        params=edit_params,
-        payload=update_payload,
-    )
-
-    if updated is None:
-        return jsonify({"error": "db_update_failed"}), 503
-    if not isinstance(updated, list) or not updated:
-        return jsonify({"error": "listing_state_changed"}), 409
-
-    # Синхронизируем уже опубликованный текст с каналом.
-    if str(row.get("status") or "").lower() == "published":
-        edited = dict(metadata)
-        edited["category_key"] = edited.get("category_key") or ""
-        edited["details"] = dict(edited.get("details") or {})
-        edited["photos"] = list(edited.get("photos") or [])
-        edited["category"] = edited.get("category") or "Объявление"
-        edited["type"] = edited.get("type") or ""
-        edited["subcategory"] = edited.get("subcategory") or ""
-        edited["description"] = description
-        edited["district"] = address
-        edited["contact"] = phone
-        edited["whatsapp"] = whatsapp
-        edited["telegram"] = telegram
-        edited["currency"] = currency
-        edited["price"] = raw_price
-        if not _sync_edited_listing_to_channel(row, edited):
-            return jsonify({
-                "error":"channel_sync_failed",
-                "detail":"Объявление сохранено, но не удалось обновить публикацию в Telegram. Повторите сохранение.",
-            }), 502
 
     return jsonify({"ok":True})
 
@@ -20397,22 +20338,36 @@ def mini_app_unpublish_listing(listing_id):
     if not row:
         return jsonify({"error":"not_found"}), 404
     status = str(row.get("status") or "").lower()
-    if status != "published":
+    if status == "archived" and not (row.get("channel_message_id") or row.get("channel_url") or (row.get("metadata") or {}).get("channel_message_ids")):
         return jsonify({"ok":True})
-    # Do not mark the listing archived if Telegram cleanup failed. The owner can
-    # retry; already-deleted messages are treated as complete by the helper.
-    if not _delete_listing_channel_messages(row):
-        return jsonify({"error":"channel_cleanup_failed"}), 502
-    updated = supabase_request(
-        "PATCH",
-        "listings",
-        params={"id":f"eq.{listing_id}","user_id":f"eq.{user_id}","status":"eq.published"},
-        payload={"status":"archived","channel_url":"","channel_message_id":None},
-    )
-    if updated is None:
+    if status not in {"published","archived"}:
+        return jsonify({"error":"status_changed"}), 409
+    lock = _utc_now_iso()
+    filters = {"id":f"eq.{listing_id}", "user_id":f"eq.{user_id}", "status":f"eq.{status}", "republish_lock_at":"is.null"}
+    updated = supabase_request("PATCH","listings",params=filters,
+                               payload={"status":"archived","republish_lock_at":lock})
+    if not isinstance(updated, list):
         return jsonify({"error":"db_update_failed"}), 503
-    _record_listing_status_change(listing_id, status, "archived", "owner_unpublish", "owner", user.get("id") or user.get("telegram_id") or user.get("user_id"))
-    return jsonify({"ok":True})
+    if not updated:
+        return jsonify({"error":"status_changed"}), 409
+    current = updated[0]
+    cleaned = False
+    try:
+        if status == "published":
+            _record_listing_status_change(listing_id,status,"archived","owner_unpublish","owner",user.get("id") or user.get("telegram_id") or user.get("user_id"))
+        has_ids = current.get("channel_message_id") or (current.get("metadata") or {}).get("channel_message_ids")
+        if has_ids or not current.get("channel_url"):
+            cleaned = _delete_listing_channel_messages(current)
+    except Exception as exc:
+        print("Owner archive cleanup pending",listing_id,type(exc).__name__)
+    finally:
+        patch = {"republish_lock_at":None}
+        if cleaned:
+            patch.update({"channel_url":"","channel_message_id":None})
+            if (current.get("metadata") or {}).get("channel_message_ids"):
+                patch["metadata"] = dict(current["metadata"], channel_message_ids=[])
+        released = supabase_request("PATCH","listings",params={**filters,"status":"eq.archived","republish_lock_at":f"eq.{lock}"},payload=patch)
+    return jsonify({"ok":True,"channel_cleanup_pending":not (cleaned and released)})
 
 
 @app.post("/api/my-listing/<int:listing_id>/republish")
@@ -20514,6 +20469,11 @@ def mini_app_republish_listing(listing_id):
             },
             payload={"republish_lock_at": None},
         )
+    if row.get("channel_message_id") or row.get("channel_url") or (row.get("metadata") or {}).get("channel_message_ids"):
+        if not (row.get("channel_message_id") or (row.get("metadata") or {}).get("channel_message_ids")) or not _delete_listing_channel_messages(row):
+            _release_republish_lock()
+            return jsonify({"error":"channel_cleanup_pending"}), 409
+
 
     metadata = dict(row.get("metadata") or {}) if isinstance(row.get("metadata"), dict) else {}
     data = dict(metadata)
@@ -20578,10 +20538,12 @@ def mini_app_republish_listing(listing_id):
     if CHANNEL_USERNAME.startswith("@") and message_id:
         channel_url = f"https://t.me/{CHANNEL_USERNAME[1:]}/{message_id}"
 
+    messages = tg_result if isinstance(tg_result,list) else [tg_result]
+    metadata["channel_message_ids"] = [m["message_id"] for m in messages if isinstance(m,dict) and m.get("message_id")]
     updated = supabase_request(
         "PATCH", "listings",
         params={"id":f"eq.{int(listing_id)}", "user_id":f"eq.{user_id}", "status":"eq.archived", "republish_lock_at":f"eq.{lock_time}"},
-        payload={"status":"published", "published_at":_utc_now_iso(), "expires_at":(datetime.now(timezone.utc) + timedelta(days=10)).isoformat(), "reminder_sent_at":None, "reminder_3_sent_at":None, "reminder_2_sent_at":None, "reminder_1_sent_at":None, "channel_url":channel_url, "channel_message_id":message_id, "republish_lock_at":None},
+        payload={"metadata":metadata,"status":"published", "published_at":_utc_now_iso(), "expires_at":(datetime.now(timezone.utc) + timedelta(days=10)).isoformat(), "reminder_sent_at":None, "reminder_3_sent_at":None, "reminder_2_sent_at":None, "reminder_1_sent_at":None, "channel_url":channel_url, "channel_message_id":message_id, "republish_lock_at":None},
     )
     if not isinstance(updated, list) or not updated:
         # Не оставляем новое сообщение в канале без связи с объявлением.
