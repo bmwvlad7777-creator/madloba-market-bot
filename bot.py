@@ -182,19 +182,29 @@ HTTP_SESSION.mount("https://", _HTTP_ADAPTER)
 # a new thread pool for every request.
 LISTING_READ_EXECUTOR = ThreadPoolExecutor(max_workers=8)
 
-# PERF-04: short-lived, per-user favorite flags for catalog pages.
-# Cache only successful reads; mutations invalidate the entire user's flags.
+# Fixed expiry per user. Loading another page must not extend older flags.
 _FAVORITE_FLAGS_LOCK = threading.Lock()
 _FAVORITE_FLAGS_CACHE = OrderedDict()
 _FAVORITE_FLAGS_TTL = 45.0
 _FAVORITE_FLAGS_MAX_USERS = 1000
-_FAVORITE_FLAGS_GENERATION = [0]
 
 
-def _favorite_flags_invalidate(user_id):
+def _favorite_flags_entry(key):
+    # Caller holds _FAVORITE_FLAGS_LOCK. Never hold it across an HTTP request.
+    now = time.monotonic()
+    entry = _FAVORITE_FLAGS_CACHE.get(key)
+    if entry is None or entry[0] <= now:
+        entry = (now + _FAVORITE_FLAGS_TTL, {})
+        _FAVORITE_FLAGS_CACHE[key] = entry
+    _FAVORITE_FLAGS_CACHE.move_to_end(key)
+    while len(_FAVORITE_FLAGS_CACHE) > _FAVORITE_FLAGS_MAX_USERS:
+        _FAVORITE_FLAGS_CACHE.popitem(last=False)
+    return entry[1]
+
+
+def _favorite_flag_saved(user_id, listing_id, value):
     with _FAVORITE_FLAGS_LOCK:
-        _FAVORITE_FLAGS_CACHE.pop(str(user_id), None)
-        _FAVORITE_FLAGS_GENERATION[0] += 1
+        _favorite_flags_entry(str(user_id))[int(listing_id)] = value
 
 
 def _favorite_flags_for_listings(user_id, listing_ids):
@@ -202,48 +212,25 @@ def _favorite_flags_for_listings(user_id, listing_ids):
     if not ids:
         return set()
     key = str(user_id)
-    now = time.monotonic()
     with _FAVORITE_FLAGS_LOCK:
-        generation = _FAVORITE_FLAGS_GENERATION[0]
-        entry = _FAVORITE_FLAGS_CACHE.get(key)
-        if entry is not None and entry[0] > now:
-            known = dict(entry[1])
-            _FAVORITE_FLAGS_CACHE.move_to_end(key)
-        else:
-            known = {}
-            _FAVORITE_FLAGS_CACHE.pop(key, None)
-    missing = ids - known.keys()
-    if missing:
-        rows = supabase_request(
-            "GET", "favorites",
-            params={
-                "select": "listing_id",
-                "user_id": f"eq.{user_id}",
-                "listing_id": f"in.({','.join(str(i) for i in sorted(missing))})",
-            },
-        )
-        if rows is None:
-            # Preserve the previous API behavior on a transient DB error:
-            # no stale or guessed flags are stored.
-            return {i for i in ids if known.get(i, False)}
-        found = {int(r["listing_id"]) for r in rows if str(r.get("listing_id", "")).isdigit()}
-        with _FAVORITE_FLAGS_LOCK:
-            if _FAVORITE_FLAGS_GENERATION[0] != generation:
-                return {i for i in ids if known.get(i, False)}
-            current = _FAVORITE_FLAGS_CACHE.get(key)
-            if current is not None and current[0] > time.monotonic():
-                merged = dict(current[1])
-            else:
-                merged = {}
-            # Only fill missing keys; a concurrent mutation may have
-            # invalidated the cache, so a generation guard is needed below.
-            merged.update({i: i in found for i in missing})
-            _FAVORITE_FLAGS_CACHE[key] = (time.monotonic() + _FAVORITE_FLAGS_TTL, merged)
-            _FAVORITE_FLAGS_CACHE.move_to_end(key)
-            while len(_FAVORITE_FLAGS_CACHE) > _FAVORITE_FLAGS_MAX_USERS:
-                _FAVORITE_FLAGS_CACHE.popitem(last=False)
-            known = merged
-    return {i for i in ids if known.get(i, False)}
+        flags = _favorite_flags_entry(key)
+        missing = ids - flags.keys()
+        if not missing:
+            return {i for i in ids if flags[i]}
+    rows = supabase_request("GET", "favorites", params={
+        "select":"listing_id", "user_id":f"eq.{user_id}",
+        "listing_id":f"in.({','.join(str(i) for i in sorted(missing))})",
+    })
+    with _FAVORITE_FLAGS_LOCK:
+        if isinstance(rows, list):
+            found = {int(r["listing_id"]) for r in rows if str(r.get("listing_id","")).isdigit()}
+            # A confirmed write during this read takes priority. Expired or
+            # evicted dictionaries stay detached from the shared cache.
+            for i in missing:
+                flags.setdefault(i, i in found)
+        current = _FAVORITE_FLAGS_CACHE.get(key)
+        latest = current[1] if current else {}
+        return {i for i in ids if latest.get(i, flags.get(i, False))}
 
 HTTP_SESSION.mount("http://", _HTTP_ADAPTER)
 
@@ -2464,15 +2451,15 @@ def _mm_tg_log_summary(result):
     return summary
 
 
-def api(method, data=None):
+def api(method, data=None, *, timeout=25):
 
     try:
 
         payload, files = _telegram_storage_photo_payload(method, data) if method in ("sendPhoto", "sendMediaGroup") else (data or {}, {})
         if files:
-            response = requests.post(f"{API}/{method}", data=payload, files=files, timeout=25)
+            response = requests.post(f"{API}/{method}", data=payload, files=files, timeout=timeout)
         else:
-            response = requests.post(f"{API}/{method}", json=payload, timeout=25)
+            response = requests.post(f"{API}/{method}", json=payload, timeout=timeout)
 
         result = response.json()
 
@@ -13511,7 +13498,81 @@ function closeCityMulti(){cityDraft=null;updateCityMultiCount();$('cityMultiModa
 function applyCityMulti(){if(!cityDraft||!cityDraft.length)return;state.selectedCities=Array.from(new Set(cityDraft)).filter(x=>allCitySlugs.includes(x));if(!state.selectedCities.length)return;cityDraft=null;state.city=state.selectedCities.length===1?state.selectedCities[0]:'all';localStorage.setItem('mm_selected_cities',JSON.stringify(state.selectedCities));localStorage.setItem('mm_city',state.city);$('citySelect').value=state.city;updateCityMultiCount();updateBestCityLabel();state.page=0;state.cursorIds=[null];state.filters={deal:'',sub:'',min_price:'',max_price:'',rooms:'',min_area:'',max_area:'',district:'',make:'',model:'',min_year:'',max_year:'',min_mileage:'',max_mileage:'',condition:'',pet_age:'',pet_breed:'',pet_gender:''};updateFilterVisibility();closeCityMulti();load(true);}
 const MM_LEGAL_WORDS={"ru": ["Я принимаю условия использования и понимаю, что указанные контакты будут доступны публично в каталоге и Telegram-канале.", "Запрос на удаление персональных данных", "Не удалось сохранить принятие условий. Попробуйте позже."], "en": ["I accept the terms of use and understand that the supplied contact details will be public in the catalog and Telegram channel.", "Personal data deletion request", "Could not save acceptance. Please try again later."], "ka": ["ვეთანხმები გამოყენების პირობებს და მესმის, რომ მითითებული საკონტაქტო მონაცემები საჯაროდ გამოჩნდება კატალოგსა და Telegram არხში.", "პერსონალური მონაცემების წაშლის მოთხოვნა", "თანხმობის შენახვა ვერ მოხერხდა. სცადეთ მოგვიანებით."], "uk": ["Я приймаю умови використання та розумію, що вказані контакти будуть публічними в каталозі й Telegram-каналі.", "Запит на видалення персональних даних", "Не вдалося зберегти прийняття умов. Спробуйте пізніше."]};
 for(const [lang,labels] of Object.entries({"ru":["Цена и контакты сохранены. Предыдущая правка уже ожидает модерации.","Цена и контакты сохранены. Не удалось отправить описание на проверку.","Цена и контакты сохранены. Описание отправлено на проверку."],"en":["Price and contact details saved. A previous edit is awaiting moderation.","Price and contact details saved. Could not submit the description for review.","Price and contact details saved. Description submitted for review."],"ka":["ფასი და საკონტაქტო მონაცემები შენახულია. წინა ცვლილება უკვე ელოდება მოდერაციას.","ფასი და საკონტაქტო მონაცემები შენახულია. აღწერის შემოწმებაზე გაგზავნა ვერ მოხერხდა.","ფასი და საკონტაქტო მონაცემები შენახულია. აღწერა გაგზავნილია შესამოწმებლად."],"uk":["Ціну та контакти збережено. Попередня правка вже очікує модерації.","Ціну та контакти збережено. Не вдалося надіслати опис на перевірку.","Ціну та контакти збережено. Опис надіслано на перевірку."]})){[I18N[lang].owner_edit_pending,I18N[lang].owner_edit_description_failed,I18N[lang].owner_edit_description_sent]=labels;}
-for(const [key,values] of Object.entries({"ownerPhone": ["Мобильный номер в формате +9955XXXXXXXX", "Use +9955XXXXXXXX", "ფორმატი +9955XXXXXXXX", "Формат +9955XXXXXXXX"], "ownerCleanup": ["Снято с публикации. Удаление в Telegram не подтверждено. Обратитесь в поддержку.", "Archived. Telegram removal unconfirmed. Contact support.", "დაარქივდა. Telegram-ში წაშლა არ დადასტურდა. მიმართეთ მხარდაჭერას.", "Знято з публікації. Видалення в Telegram не підтверджено. Зверніться до підтримки."], "ownerLength": ["Описание для проверки должно содержать от 1 до 3000 символов", "Use 1 to 3000 characters for review", "აღწერა უნდა შეიცავდეს 1–3000 სიმბოლოს", "Опис для перевірки має містити 1–3000 символів"], "ownerSync": ["Данные сохранены. Пост Telegram не обновлён. Повторите сохранение.", "Saved. Telegram update failed. Save again.", "შენახულია. Telegram არ განახლდა. ხელახლა შეინახეთ.", "Збережено. Telegram не оновлено. Збережіть ще раз."]}))['ru','en','ka','uk'].forEach((lang,i)=>I18N[lang][key]=values[i]);
+for(const [key,values] of Object.entries({"ownerPhone": ["Мобильный номер в формате +9955XXXXXXXX", "Use +9955XXXXXXXX", "ფორმატი +9955XXXXXXXX", "Формат +9955XXXXXXXX"], "ownerCleanup": ["Снято с публикации. Удаление в Telegram не подтверждено. Обратитесь в поддержку.", "Archived. Telegram removal unconfirmed. Contact support.", "დაარქივდა. Telegram-ში წაშლა არ დადასტურდა. მიმართეთ მხარდაჭერას.", "Знято з публікації. Видалення в Telegram не підтверджено. Зверніться до підтримки."], "ownerLength": ["Описание для проверки должно содержать от 1 до 3000 символов", "Use 1 to 3000 characters for review", "აღწერა უნდა შეიცავდეს 1–3000 სიმბოლოს", "Опис для перевірки має містити 1–3000 символів"], "ownerSync": ["Данные сохранены. Пост Telegram не обновлён. Повторите сохранение.", "Saved. Telegram update failed. Save again.", "შენახულია. Telegram არ განახლდა. ხელახლა შეინახეთ.", "Збережено. Telegram не оновлено. Збережіть ще раз."],
+
+ "ownerEditTitle": [
+  "Редактирование объявления",
+  "Edit listing",
+  "განცხადების რედაქტირება",
+  "Редагування оголошення"
+ ],
+ "ownerEditInfo": [
+  "Цена и телефон обновляются сразу. Для изменения фотографий обратитесь в поддержку.",
+  "Price and phone updates take effect immediately. Contact support to change photos.",
+  "ფასი და ტელეფონი მაშინვე განახლდება. ფოტოების შესაცვლელად დაუკავშირდით მხარდაჭერას.",
+  "Ціна й телефон оновлюються одразу. Щоб змінити фотографії, зверніться до підтримки."
+ ],
+ "ownerOptionalPhone": [
+  "Телефон (необязательно)",
+  "Phone (optional)",
+  "ტელეფონი (არასავალდებულო)",
+  "Телефон (необов’язково)"
+ ],
+ "ownerReview": [
+  "Описание · после проверки",
+  "Description · subject to review",
+  "აღწერა · შემოწმების შემდეგ",
+  "Опис · після перевірки"
+ ],
+ "ownerReviewHint": [
+  "Пока модератор проверяет изменения, покупатели видят прежний текст.",
+  "Buyers will see the current text until your changes are approved.",
+  "ცვლილებების დამტკიცებამდე მყიდველები ძველ ტექსტს ნახავენ.",
+  "До схвалення змін покупці бачитимуть попередній текст."
+ ],
+ "ownerPickCurrency": [
+  "Выберите валюту",
+  "Choose currency",
+  "აირჩიეთ ვალუტა",
+  "Виберіть валюту"
+ ],
+ "ownerTooLong": [
+  "В описании допускается до 5000 символов",
+  "The description can contain up to 5,000 characters",
+  "აღწერა არ უნდა აღემატებოდეს 5000 სიმბოლოს",
+  "Опис може містити до 5000 символів"
+ ],
+ "ownerRenewConfirm": [
+  "Продлить объявление на 10 дней?",
+  "Extend the listing by 10 days?",
+  "გავაგრძელოთ განცხადების ვადა 10 დღით?",
+  "Продовжити оголошення на 10 днів?"
+ ],
+ "ownerRenewFail": [
+  "Не удалось продлить объявление",
+  "Could not extend the listing",
+  "განცხადების ვადა ვერ გაგრძელდა",
+  "Не вдалося продовжити оголошення"
+ ],
+ "ownerChanged": [
+  "Объявление изменилось. Проверьте его снова.",
+  "The listing has changed. Please check it again.",
+  "განცხადება შეიცვალა. შეამოწმეთ ხელახლა.",
+  "Оголошення змінилося. Перевірте його ще раз."
+ ],
+ "ownerBadPrice": [
+  "Проверьте цену",
+  "Check the price",
+  "შეამოწმეთ ფასი",
+  "Перевірте ціну"
+ ],
+ "ownerAllDistricts": [
+  "Все районы",
+  "All districts",
+  "ყველა უბანი",
+  "Усі райони"
+ ]
+}))['ru','en','ka','uk'].forEach((lang,i)=>I18N[lang][key]=values[i]);
 function t(k){if(k==='support_topic_privacy_delete')return (MM_LEGAL_WORDS[state.lang]||MM_LEGAL_WORDS.ru)[1];return (I18N[state.lang]&&I18N[state.lang][k])||I18N.ru[k]||k}
 let mmCatalogView='grid';
 try{if(localStorage.getItem('mm_catalog_view_v1')==='wide')mmCatalogView='wide'}catch(e){}
@@ -13595,12 +13656,17 @@ async function loadAutoOptions(make=''){
   if(make && state.filters.model)modelEl.value=state.filters.model;
  }catch(e){}
 }
+function mmDistrictChoices(city){
+ const districts={"batumi": [["old_batumi", "Старый Батуми", "Old Batumi", "ძველი ბათუმი", "Старий Батумі"], ["new_boulevard", "Новый Бульвар", "New Boulevard", "ახალი ბულვარი", "Новий бульвар"], ["khimshiashvili", "Химшиашвили", "Khimshiashvili", "ხიმშიაშვილი", "Хімшіашвілі"], ["bagrationi", "Багратиони", "Bagrationi", "ბაგრატიონი", "Багратіоні"], ["angisa", "Ангиса", "Angisa", "ანგისა", "Ангіса"], ["airport", "Аэропорт", "Airport", "აეროპორტი", "Аеропорт"], ["gonio", "Гонио", "Gonio", "გონიო", "Гоніо"], ["kvariati", "Квариати", "Kvariati", "კვარიათი", "Кваріаті"], ["makhinjauri", "Махинджаури", "Makhinjauri", "მახინჯაური", "Махінджаурі"]], "tbilisi": [["vake", "Ваке", "Vake", "ვაკე", "Ваке"], ["saburtalo", "Сабуртало", "Saburtalo", "საბურთალო", "Сабуртало"], ["vera", "Вера", "Vera", "ვერა", "Вера"], ["mtatsminda", "Мтацминда", "Mtatsminda", "მთაწმინდა", "Мтацмінда"], ["didube", "Дидубе", "Didube", "დიდუბე", "Дідубе"], ["gldani", "Глдани", "Gldani", "გლდანი", "Глдані"], ["isani", "Исани", "Isani", "ისანი", "Ісані"], ["samgori", "Самгори", "Samgori", "სამგორი", "Самгорі"], ["dighomi", "Дигоми", "Dighomi", "დიღომი", "Дігомі"]]};
+ const slug=String(city||'').toLowerCase().trim();
+ const list=slug==='ბათუმი'?districts.batumi:slug==='თბილისი'?districts.tbilisi:districts[slug];
+ const column=({ru:1,en:2,ka:3,uk:4})[state.lang]||1;
+ return Array.isArray(list)?list.map(row=>[row[0],row[column]]):[];
+}
 function syncDistrictOptions(){
  const el=$('filterDistrict'); if(!el) return;
  const current=state.filters.district||'';
- const batumi=[['','Все районы'],['old_batumi','Старый Батуми'],['new_boulevard','Новый Бульвар'],['khimshiashvili','Химшиашвили'],['bagrationi','Багратиони'],['angisa','Ангиса'],['airport','Аэропорт'],['gonio','Гонио'],['kvariati','Квариати'],['makhinjauri','Махинджаури']];
- const tbilisi=[['','Все районы'],['vake','Ваке'],['saburtalo','Сабуртало'],['vera','Вера'],['mtatsminda','Мтацминда'],['didube','Дидубе'],['gldani','Глдани'],['isani','Исани'],['samgori','Самгори'],['dighomi','Дигоми']];
- const items=state.city==='tbilisi'?tbilisi:batumi;
+ const items=[['',t('ownerAllDistricts')],...mmDistrictChoices(state.city==='tbilisi'?'tbilisi':'batumi')];
  el.innerHTML=items.map(([v,l])=>`<option value="${v}">${l}</option>`).join('');
  el.value=items.some(([v])=>v===current)?current:'';
 }
@@ -14505,13 +14571,85 @@ function mmObserveStats(){
 }
 
 async function loadMine(){const seq=++mineRequestSeq;setActiveNav('mine');showView('mineView');const list=$('mineList');mmMineTabsRefresh();if(mmMineRenderedTab!==mmMineTab){pauseMineThumbnails();list.innerHTML='';mmMineRenderedTab=mmMineTab;}const hadCards=!!list.querySelector('.mine-card');if(!hadCards)list.innerHTML='<div class="empty">'+t('my_loading')+'</div>';try{const r=await apiFetch('/api/my-listings?tab='+encodeURIComponent(mmMineTab));if(seq!==mineRequestSeq)return;if(r.status===401){pauseMineThumbnails();list.innerHTML=`<div class="empty">${t('login_telegram')}</div>`;mineLoadedAt=0;return}if(!r.ok)throw 0;const data=await r.json();if(seq!==mineRequestSeq)return;const scrollY=window.scrollY;const nextItems=data.items||[];mineDetailPreviewCache=new Map(nextItems.map(x=>[String(x.id),x]));mineLoadedAt=Date.now();if(!nextItems.length){pauseMineThumbnails();list.innerHTML=`<div class="empty">${mmMineEmpty()}</div>`;return}const nextMarkup=nextItems.map(mineCard).join('');if(list.innerHTML!==nextMarkup){pauseMineThumbnails();list.innerHTML=nextMarkup;}resumeMineThumbnails();mmObserveStats();document.querySelectorAll('#mineList .mine-card').forEach(card=>{const id=card.dataset.id;card.querySelectorAll('[data-action]').forEach(btn=>btn.onclick=e=>{e.stopPropagation();const a=btn.dataset.action;if(a==='open')openDetail(id);if(a==='edit')openEdit(id);if(a==='renew')renewMine(id,btn.dataset.expiry);if(a==='unpublish')unpublishMine(id);if(a==='sold')mmCompleteMine(id,btn);if(a==='republish')republishMine(id);if(a==='delete')deleteMine(id)})});if(hadCards&&$('mineView').classList.contains('show'))window.scrollTo(0,scrollY)}catch(e){if(seq!==mineRequestSeq)return;if(!hadCards)list.innerHTML=`<div class="empty">${t('my_fail')}</div>`;else toast(t('my_fail'))}}
-async function openEdit(id){try{const r=await apiFetch('/api/my-listing/'+encodeURIComponent(id));if(!r.ok)throw 0;const x=await r.json();const districtChoices=(String(x.city_slug||'batumi').toLowerCase()==='tbilisi'?[['vake','Ваке'],['saburtalo','Сабуртало'],['vera','Вера'],['mtatsminda','Мтацминда'],['didube','Дидубе'],['gldani','Глдани'],['isani','Исани'],['samgori','Самгори'],['dighomi','Дигоми']]:[['old_batumi','Старый Батуми'],['new_boulevard','Новый Бульвар'],['khimshiashvili','Химшиашвили'],['bagrationi','Багратиони'],['angisa','Ангиса'],['airport','Аэропорт'],['gonio','Гонио'],['kvariati','Квариати'],['makhinjauri','Махинджаури']]);showView('mineView');if(String(x.status||'').toLowerCase()==='published'){$('mineList').innerHTML=`<div class="edit-panel"><div class="edit-title">✏️ Редактирование объявления</div><p style="font-size:14px;color:#657184;margin:8px 0 16px">Цена и телефон обновляются сразу. Изменённое описание отправляется на проверку; до одобрения покупатели видят прежний текст. Фотографии — через поддержку.</p><div class="edit-field"><label>${t('price')}</label><input id="editPrice" style="font-size:16px" inputmode="decimal" value="${esc(String(x.price??'').replace(/\.0+$/,'').replace(/\B(?=(\d{3})+(?!\d))/g,' '))}"></div>${isRental(x)?rentSelect('editRentPeriod',rentPeriod(x),!!rentPeriod(x)):''}<div class="edit-field"><label>${t('currency')}</label><select id="editCurrency" style="font-size:16px"><option value="USD" ${String(x.currency).toUpperCase()==='USD'?'selected':''}>USD ($)</option><option value="GEL" ${String(x.currency).toUpperCase()==='GEL'?'selected':''}>GEL (₾)</option></select></div><div class="edit-field"><label>Телефон (необязательно)</label><input id="editPhone" style="font-size:16px" inputmode="tel" autocomplete="tel" placeholder="+995 5XX XX XX XX" value="${esc(x.phone||'')}"></div><div class="edit-field"><label>Описание · после проверки</label><textarea id="editProposedDescription" style="font-size:16px;min-height:110px">${esc(x.description||'')}</textarea><small style="display:block;color:#64748b;margin-top:6px">Если изменишь текст, он отправится на модерацию. Текущий текст останется опубликованным.</small></div><div class="edit-actions"><button class="edit-cancel" id="editCancel">${t('cancel')}</button><button class="edit-save" id="editSave">${t('save')}</button></div></div>`;$('editCancel').onclick=loadMine;$('editSave').onclick=async()=>{const btn=$('editSave');const phone=String($('editPhone').value||'').replace(/[\s()\-]/g,'');if(phone&&!/^\+9955\d{8}$/.test(phone)){toast(t('ownerPhone'));return;}const proposed=$('editProposedDescription').value.trim();if(proposed!==String(x.description||'').trim()&&(!proposed||Array.from(proposed).length>3000)){toast(t('ownerLength'));return;}btn.disabled=true;btn.textContent=t('loading');try{const rr=await apiFetch('/api/my-listing/'+encodeURIComponent(id),{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({price:$('editPrice').value.replace(/\s/g,''),currency:$('editCurrency').value,phone,...($('editRentPeriod')?.value?{rent_period:$('editRentPeriod').value}:{})})});if(!rr.ok){const er=await rr.json().catch(()=>({}));if(er.error==='channel_sync_failed'){toast(t('ownerSync'));return;}throw new Error(er.detail||er.error||'save_failed')}if(proposed!==String(x.description||'').trim()){const pr=await apiFetch('/api/my-listing/'+encodeURIComponent(id)+'/description-change',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({description:proposed})});if(!pr.ok){const pe=await pr.json().catch(()=>({}));toast(t(pe.error==='already_pending'?'owner_edit_pending':'owner_edit_description_failed'));return;}toast(t('owner_edit_description_sent'));}else{toast(t('save_ok'));}await loadMine()}catch(e){toast(e.message&&e.message!=='save_failed'?e.message:t('save_fail'))}finally{btn.disabled=false;btn.textContent=t('save')}};return;}$('mineList').innerHTML=`<div class="edit-panel"><div class="edit-title">✏️ ${t('edit')}</div><div class="edit-field"><label>${t('description')}</label><textarea id="editDescription">${esc(x.description||'')}</textarea></div><div class="edit-field"><label>${t('price')}</label><input id="editPrice" inputmode="decimal" value="${esc(x.price||'')}"></div>${isRental(x)?rentSelect('editRentPeriod',rentPeriod(x),!!rentPeriod(x)):''}<div class="edit-field"><label>${t('currency')}</label><select id="editCurrency">${!['USD','GEL'].includes(String(x.currency||'').toUpperCase())?'<option value="" selected disabled>Выберите валюту</option>':''}<option value="USD" ${String(x.currency).toUpperCase()==='USD'?'selected':''}>USD ($)</option><option value="GEL" ${String(x.currency).toUpperCase()==='GEL'?'selected':''}>GEL (₾)</option></select></div><div class="edit-field"><label>${t('address')}</label><input id="editAddress" value="${esc(x.address||'')}"></div>${x.category_key==='realestate'?`<div class="edit-field"><label>${t('district')}</label><select id="editDistrictKey"><option value="">Не указывать район</option>${districtChoices.map(([v,l])=>`<option value="${v}" ${String(x.district_key||'')===v?'selected':''}>${l}</option>`).join('')}</select></div>`:''}<div class="edit-field"><label>${t('phone')}</label><input id="editPhone" inputmode="tel" autocomplete="tel" placeholder="+995 XXX XX XX XX" value="${esc(x.phone||'')}"><small style="display:block;color:#778197;margin-top:6px">Формат Грузии: +995 и 9 цифр. Пример: +995 XXX XX XX XX</small></div><div class="edit-field"><label>${t('whatsapp')}</label><input id="editWhatsapp" value="${esc(x.whatsapp||'')}"></div><div class="edit-field"><label>${t('telegram')}</label><input id="editTelegram" value="${esc(x.telegram||'')}"></div><div class="edit-actions"><button class="edit-cancel" id="editCancel">${t('cancel')}</button><button class="edit-save" id="editSave">${t('save')}</button></div></div>`;$('editCancel').onclick=loadMine;$('editSave').onclick=async()=>{const rawPhone=String($('editPhone').value||'').trim();if(rawPhone){const compactPhone=rawPhone.replace(/[\s()\-]/g,'');if(!/^\+9955\d{8}$/.test(compactPhone)){toast(t('ownerPhone'));return;}$('editPhone').value=compactPhone;}const payload={...($('editRentPeriod')?.value?{rent_period:$('editRentPeriod').value}:{}),description:$('editDescription').value,price:$('editPrice').value,currency:$('editCurrency').value,address:$('editAddress').value,phone:$('editPhone').value,whatsapp:$('editWhatsapp').value,telegram:$('editTelegram').value,...(document.getElementById('editDistrictKey')?{district_key:$('editDistrictKey').value}:{})};$('editSave').disabled=true;$('editSave').textContent=t('loading');try{const rr=await apiFetch('/api/my-listing/'+encodeURIComponent(id),{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});if(!rr.ok){const er=await rr.json().catch(()=>({}));throw new Error(er.detail||er.error||'save_failed')}toast(t('save_ok'));await loadMine()}catch(e){toast(e.message && e.message!=='save_failed'?e.message:t('save_fail'));$('editSave').disabled=false;$('editSave').textContent=t('save')}}}catch(e){toast(t('edit_fail'))}}
+async function openEdit(id){
+ const seq=++mineRequestSeq;
+ const url='/api/my-listing/'+encodeURIComponent(id);
+ try{
+  const r=await apiFetch(url);
+  if(!r.ok)throw new Error();
+  const x=await r.json();
+  if(seq!==mineRequestSeq||!$('mineView').classList.contains('show'))return;
+  const published=String(x.status||'').toLowerCase()==='published';
+  const districtChoices=mmDistrictChoices(x.city_slug);
+  const fields=published?`<div class="edit-panel"><div class="edit-title">✏️ ${t('ownerEditTitle')}</div><p style="font-size:14px;color:#657184;margin:8px 0 16px">${t('ownerEditInfo')}</p>
+<div class="edit-field"><label for="editPrice">${t('price')}</label><input id="editPrice" style="font-size:16px" inputmode="decimal" value="${esc(String(x.price??'').replace(/\.0+$/,'').replace(/\B(?=(\d{3})+(?!\d))/g,' '))}"></div>${isRental(x)?rentSelect('editRentPeriod',rentPeriod(x),!!rentPeriod(x)):''}
+<div class="edit-field"><label for="editCurrency">${t('currency')}</label><select id="editCurrency" style="font-size:16px"><option value="USD" ${String(x.currency).toUpperCase()==='USD'?'selected':''}>USD ($)</option><option value="GEL" ${String(x.currency).toUpperCase()==='GEL'?'selected':''}>GEL (₾)</option></select></div>
+<div class="edit-field"><label for="editPhone">${t('ownerOptionalPhone')}</label><input id="editPhone" style="font-size:16px" inputmode="tel" autocomplete="tel" placeholder="+995 5XX XX XX XX" value="${esc(x.phone||'')}"></div>
+<div class="edit-field"><label for="editProposedDescription">${t('ownerReview')}</label><textarea id="editProposedDescription" style="font-size:16px;min-height:110px">${esc(x.description||'')}</textarea><small style="display:block;color:#64748b;margin-top:6px">${t('ownerReviewHint')}</small></div>`:`<div class="edit-panel"><div class="edit-title">✏️ ${t('edit')}</div>
+<div class="edit-field"><label for="editDescription">${t('description')}</label><textarea id="editDescription">${esc(x.description||'')}</textarea></div>
+<div class="edit-field"><label for="editPrice">${t('price')}</label><input id="editPrice" inputmode="decimal" value="${esc(x.price??'')}"></div>${isRental(x)?rentSelect('editRentPeriod',rentPeriod(x),!!rentPeriod(x)):''}
+<div class="edit-field"><label for="editCurrency">${t('currency')}</label><select id="editCurrency">${!['USD','GEL'].includes(String(x.currency||'').toUpperCase())?`<option value="" selected disabled>${t('ownerPickCurrency')}</option>`:''}<option value="USD" ${String(x.currency).toUpperCase()==='USD'?'selected':''}>USD ($)</option><option value="GEL" ${String(x.currency).toUpperCase()==='GEL'?'selected':''}>GEL (₾)</option></select></div>
+<div class="edit-field"><label for="editAddress">${t('address')}</label><input id="editAddress" value="${esc(x.address||'')}"></div>${x.category_key==='realestate'&&districtChoices.length?`
+<div class="edit-field"><label for="editDistrictKey">${t('district')}</label><select id="editDistrictKey"><option value="">${mmPostText('districtNone')}</option>${districtChoices.map(([v,l])=>`<option value="${v}" ${String(x.district_key||'')===v?'selected':''}>${l}</option>`).join('')}</select></div>`:''}
+<div class="edit-field"><label for="editPhone">${t('phone')}</label><input id="editPhone" inputmode="tel" autocomplete="tel" placeholder="+995 XXX XX XX XX" value="${esc(x.phone||'')}"><small style="display:block;color:#778197;margin-top:6px">${t('ownerPhone')}</small></div>
+<div class="edit-field"><label for="editWhatsapp">${t('whatsapp')}</label><input id="editWhatsapp" value="${esc(x.whatsapp||'')}"></div>
+<div class="edit-field"><label for="editTelegram">${t('telegram')}</label><input id="editTelegram" value="${esc(x.telegram||'')}"></div>`;
+  $('mineList').innerHTML=fields+`<div class="edit-actions"><button class="edit-cancel" id="editCancel">${t('cancel')}</button><button class="edit-save" id="editSave">${t('save')}</button></div></div>`;
+  $('editCancel').onclick=loadMine;
+  const btn=$('editSave');
+  const description=$(published?'editProposedDescription':'editDescription');
+  const district=$('editDistrictKey');
+  const initialDistrict=district?.value;
+  btn.onclick=async()=>{
+   if(btn.disabled||!btn.isConnected)return;
+   const phone=$('editPhone').value.replace(/[\s()\-]/g,'');
+   if(phone&&!/^\+9955\d{8}$/.test(phone)){toast(t('ownerPhone'));return;}
+   const proposed=description.value.trim();
+   const changed=proposed!==String(x.description||'').trim();
+   if(published&&changed&&(!proposed||Array.from(proposed).length>3000)){toast(t('ownerLength'));return;}
+   if(!published&&changed&&Array.from(proposed).length>5000){toast(t('ownerTooLong'));return;}
+   const payload={price:$('editPrice').value.replace(/\s/g,''),currency:$('editCurrency').value,phone};
+   if(!payload.currency){toast(t('ownerPickCurrency'));return;}
+   const period=$('editRentPeriod')?.value;
+   if(period)payload.rent_period=period;
+   if(!published){
+    if(changed)payload.description=proposed;
+    payload.address=$('editAddress').value;
+    payload.whatsapp=$('editWhatsapp').value;
+    payload.telegram=$('editTelegram').value;
+    if(district&&district.value!==initialDistrict)payload.district_key=district.value;
+   }
+   btn.disabled=true;
+   btn.textContent=t('loading');
+   try{
+    const rr=await apiFetch(url,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+    if(!rr.ok){
+     const er=await rr.json().catch(()=>({}));
+     const key=({channel_sync_failed:'ownerSync',invalid_price:'ownerBadPrice',invalid_phone:'ownerPhone',invalid_currency:'ownerPickCurrency',listing_state_changed:'ownerChanged',invalid_description:'ownerTooLong'})[er.error];
+     toast(t(key||'save_fail'));return;
+    }
+    if(published&&changed){
+     let pr;
+     try{pr=await apiFetch(url+'/description-change',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({description:proposed})});}
+     catch(e){toast(t('owner_edit_description_failed'));return;}
+     if(!pr.ok){
+      const pe=await pr.json().catch(()=>({}));
+      toast(t(pe.error==='already_pending'?'owner_edit_pending':'owner_edit_description_failed'));return;
+     }
+     toast(t('owner_edit_description_sent'));
+    }else toast(t('save_ok'));
+    if(btn.isConnected&&seq===mineRequestSeq&&$('mineView').classList.contains('show'))await loadMine();
+   }catch(e){toast(t('save_fail'))}
+   finally{btn.disabled=false;btn.textContent=t('save')}
+  };
+ }catch(e){if(seq===mineRequestSeq)toast(t('edit_fail'))}
+}
 async function mmCompleteMine(id,btn){const w=mmSoldWords(mineDetailPreviewCache.get(String(id)));if(btn.disabled||!confirm(w.confirm))return;btn.disabled=true;try{const r=await apiFetch('/api/my-listing/'+encodeURIComponent(id)+'/sold',{method:'POST'});if(!r.ok)throw 0;const d=await r.json();toast(w.ok+(d.channel_cleanup_pending?({ru:' · Telegram: требуется удаление администратором',en:' · Telegram: admin cleanup required',ka:' · Telegram: საჭიროა ადმინისტრატორის ჩარევა',uk:' · Telegram: потрібне видалення адміністратором'})[state.lang]||'':''));await loadMine()}catch(e){toast(w.fail)}finally{btn.disabled=false}}
 async function unpublishMine(id){if(!confirm(t('hide_confirm')))return;try{const r=await apiFetch('/api/my-listing/'+encodeURIComponent(id)+'/unpublish',{method:'POST'});if(!r.ok)throw 0;const result=await r.json();toast(t(result.channel_cleanup_pending?'ownerCleanup':'hide_ok'));await loadMine()}catch(e){toast(t('hide_fail'))}}
 const ownerPublishing=new Set();
-async function renewMine(id,expiry){if(!confirm('Продлить объявление на 10 дней?'))return;const key=String(id);if(ownerPublishing.has(key))return;ownerPublishing.add(key);try{const r=await apiFetch('/api/my-listing/'+encodeURIComponent(id)+'/republish?action=renew&expected='+encodeURIComponent(expiry),{method:'POST'});if(!r.ok){const er=await r.json().catch(()=>({}));throw new Error(er.error||'renew_failed')}const data=await r.json();toast(data.status==='pending'?mmRepublishPendingText():data.renewed?t('renew_10_days'):t('republish_ok'));await loadMine()}catch(e){if(e.message==='listing_state_changed'){await loadMine();return;}toast('Не удалось продлить объявление: '+(e.message||'ошибка'))}finally{ownerPublishing.delete(key)}}
+async function renewMine(id,expiry){if(!confirm(t('ownerRenewConfirm')))return;const key=String(id);if(ownerPublishing.has(key))return;ownerPublishing.add(key);try{const r=await apiFetch('/api/my-listing/'+encodeURIComponent(id)+'/republish?action=renew&expected='+encodeURIComponent(expiry),{method:'POST'});if(!r.ok){const er=await r.json().catch(()=>({}));throw new Error(er.error||'renew_failed')}const data=await r.json();toast(data.status==='pending'?mmRepublishPendingText():data.renewed?t('renew_10_days'):t('republish_ok'));await loadMine()}catch(e){if(e.message==='listing_state_changed'){await loadMine();toast(t('ownerChanged'));return;}toast(t('ownerRenewFail'))}finally{ownerPublishing.delete(key)}}
 function mmRepublishPendingText(){return ({ru:'Объявление отправлено на повторную модерацию',en:'Listing sent for another moderation review',ka:'განცხადება ხელახლა გაიგზავნა მოდერაციაზე',uk:'Оголошення надіслано на повторну модерацію'})[state.lang]||'Listing sent for moderation'}
-async function republishMine(id){if(!confirm(t('republish_confirm')))return;const key=String(id);if(ownerPublishing.has(key))return;ownerPublishing.add(key);try{const r=await apiFetch('/api/my-listing/'+encodeURIComponent(id)+'/republish?action=republish',{method:'POST'});if(!r.ok){const er=await r.json().catch(()=>({}));throw new Error(er.error||'republish_failed')}const result=await r.json();toast(result.status==='pending'?mmRepublishPendingText():t('republish_ok'));await loadMine()}catch(e){if(e.message==='listing_state_changed'){await loadMine();return;}toast(e.message==='channel_cleanup_pending'?t('ownerCleanup'):e.message==='channel_publish_failed'?t('channel_fail'):t('republish_fail'))}finally{ownerPublishing.delete(key)}}
+async function republishMine(id){if(!confirm(t('republish_confirm')))return;const key=String(id);if(ownerPublishing.has(key))return;ownerPublishing.add(key);try{const r=await apiFetch('/api/my-listing/'+encodeURIComponent(id)+'/republish?action=republish',{method:'POST'});if(!r.ok){const er=await r.json().catch(()=>({}));throw new Error(er.error||'republish_failed')}const result=await r.json();toast(result.status==='pending'?mmRepublishPendingText():t('republish_ok'));await loadMine()}catch(e){if(e.message==='listing_state_changed'){await loadMine();toast(t('ownerChanged'));return;}toast(e.message==='channel_cleanup_pending'?t('ownerCleanup'):e.message==='channel_publish_failed'?t('channel_fail'):t('republish_fail'))}finally{ownerPublishing.delete(key)}}
 async function deleteMine(id){if(!confirm(t('delete_confirm')))return;try{const r=await apiFetch('/api/my-listing/'+encodeURIComponent(id),{method:'DELETE'});if(!r.ok)throw 0;mineDetailPreviewCache.delete(String(id));const card=Array.from(document.querySelectorAll('#mineList .mine-card')).find(el=>el.dataset.id===String(id));if(card){card.remove();if(!$('mineList').querySelector('.mine-card'))$('mineList').innerHTML=`<div class="empty">${mmMineEmpty()}</div>`;}mineLoadedAt=0;toast(t('delete_ok'))}catch(e){toast(t('delete_fail'))}}
 const mmSearchWords={ru:['Сохранить поиск','Мои подписки','Удалить','Подписок пока нет','Поиск сохранён','Уже сохранён','Максимум 10 подписок','Не удалось выполнить действие','Выберите категорию или введите запрос','Уведомления о новых объявлениях в Telegram'],en:['Save search','My saved searches','Delete','No saved searches','Search saved','Already saved','Maximum 10 searches','Action failed','Choose a category or enter a query','New listing notifications in Telegram'],uk:['Зберегти пошук','Мої підписки','Видалити','Підписок поки немає','Пошук збережено','Вже збережено','Максимум 10 підписок','Не вдалося виконати дію','Оберіть категорію або введіть запит','Сповіщення про нові оголошення в Telegram'],ka:['ძიების შენახვა','ჩემი გამოწერები','წაშლა','გამოწერები ჯერ არ არის','ძიება შენახულია','უკვე შენახულია','მაქსიმუმ 10 გამოწერა','მოქმედება ვერ შესრულდა','აირჩიეთ კატეგორია ან შეიყვანეთ მოთხოვნა','ახალი განცხადებების შეტყობინებები Telegram-ში']};
 function mmSearchWord(i){return (mmSearchWords[state.lang]||mmSearchWords.en)[i]}
@@ -19667,35 +19805,51 @@ def _delete_listing_channel_messages(row):
     return all_ok
 
 
+def _channel_edit_still_current(row):
+    # Re-read only on failure. Never replay an old edit after sale, removal,
+    # replacement of a post or a later edit to its contents.
+    fields = ("id", "user_id", "channel_message_id", "price", "currency", "phone",
+              "description", "address", "metadata", "published_at", "title")
+    if not row.get("id") or not row.get("user_id") or row.get("status") != "published":
+        return False
+    rows = supabase_request("GET", "listings", params={
+        "select":",".join(fields), "id":f"eq.{row['id']}", "user_id":f"eq.{row['user_id']}",
+        "status":"eq.published", "republish_lock_at":"is.null", "limit":"1",
+    })
+    return bool(isinstance(rows,list) and rows and
+                all(rows[0].get(k) == row.get(k) for k in fields))
+
+
 def _sync_edited_listing_to_channel(row, data):
-    """Обновляет пост в Telegram и явно сообщает, если синхронизация не удалась."""
+    """Only retry edits of the same Telegram message, never sending a new post."""
     if not row.get("channel_message_id"):
         return not row.get("channel_url")
     if not CHANNEL_USERNAME:
         return False
     try:
         text_value = build_listing(data)
-        photos = data.get("photos") or []
-        if photos:
-            result = api("editMessageCaption", {
-                "chat_id": CHANNEL_USERNAME,
-                "message_id": row.get("channel_message_id"),
-                "caption": text_value,
-                "parse_mode": "HTML",
-            })
-        else:
-            result = api("editMessageText", {
-                "chat_id": CHANNEL_USERNAME,
-                "message_id": row.get("channel_message_id"),
-                "text": text_value,
-                "parse_mode": "HTML",
-            })
-        if isinstance(result, dict) and result.get("ok") is True:
-            return True
-        description = str(result.get("description", "") if isinstance(result, dict) else result or "no_response")
-        # Telegram may reject an identical edit; the desired state is already present.
-        if "message is not modified" in description.lower():
-            return True
+        caption = bool(data.get("photos"))
+        started = time.monotonic()
+        for attempt in range(2):
+            payload = {"chat_id":CHANNEL_USERNAME, "message_id":row["channel_message_id"],
+                       "parse_mode":"HTML", ("caption" if caption else "text"):text_value}
+            method = "editMessageCaption" if caption else "editMessageText"
+            result = api(method, payload, timeout=4) if attempt else api(method, payload)
+            if not isinstance(result, dict):
+                result = {}
+            description = str(result.get("description") or "")
+            if result.get("ok") is True or "message is not modified" in description.lower():
+                return True
+            if attempt or time.monotonic()-started > 5:
+                break
+            code = result.get("error_code")
+            # Photo references may be held only in listing_photos, not metadata.
+            if code == 400 and not caption and "there is no text in the message to edit" in description.lower():
+                caption = True
+            elif code not in (500, 502, 503, 504):
+                break
+            if not _channel_edit_still_current(row) or time.monotonic()-started > 10:
+                break
         print("MINI APP CHANNEL SYNC ERROR:", {
             "listing_id": row.get("id"),
             "message_id": row.get("channel_message_id"),
@@ -20145,7 +20299,7 @@ def mini_app_admin_review_description_change(change_id):
     try:
         listing_id = int(change["listing_id"])
         rows = supabase_request("GET", "listings", params={
-            "select": "id,user_id,title,description,price,currency,address,metadata,channel_message_id,status,phone,category_id,city_id",
+            "select": "id,user_id,title,description,price,currency,address,metadata,channel_message_id,channel_url,published_at,status,phone,category_id,city_id",
             "id": f"eq.{listing_id}", "limit": "1"
         })
         if not rows or str(rows[0].get("status") or "").lower() != "published":
@@ -20789,6 +20943,7 @@ def mini_app_add_favorite(listing_id):
     if existing is None:
         return jsonify({"error":"db_unavailable"}), 503
     if existing:
+        _favorite_flag_saved(user_id, listing_id, True)
         return jsonify({"ok":True,"favorite":True})
     created = supabase_request(
         "POST","favorites",
@@ -20796,7 +20951,7 @@ def mini_app_add_favorite(listing_id):
     )
     if created is None:
         return jsonify({"error":"db_insert_failed"}), 503
-    _favorite_flags_invalidate(user_id)
+    _favorite_flag_saved(user_id, listing_id, True)
     return jsonify({"ok":True,"favorite":True})
 
 
@@ -20819,7 +20974,7 @@ def mini_app_remove_favorite(listing_id):
     )
     if deleted is None:
         return jsonify({"error":"db_delete_failed"}), 503
-    _favorite_flags_invalidate(user_id)
+    _favorite_flag_saved(user_id, listing_id, False)
     return jsonify({"ok":True,"favorite":False})
 
 
@@ -21029,6 +21184,36 @@ AUTO_FALLBACK_DATA = {
 }
 
 
+# The options RPC returns all makes and models for the selected cities.
+# Reuse only validated public pairs, never listings or account data.
+_AUTO_PAIR_CACHE = OrderedDict()
+_AUTO_PAIR_LOCK = threading.Lock()
+
+
+def _auto_option_pairs(city_ids):
+    key = None if city_ids is None else tuple(sorted(set(city_ids)))
+    with _AUTO_PAIR_LOCK:
+        entry = _AUTO_PAIR_CACHE.get(key)
+        if entry and entry[0] > time.monotonic():
+            _AUTO_PAIR_CACHE.move_to_end(key)
+            return entry[1]
+    result = supabase_request("POST", "rpc/mm_auto_options_v1", payload={"p_city_ids": city_ids})
+    if not isinstance(result, list) or not all(
+        isinstance(row, dict) and isinstance(row.get("make"), str)
+        and row["make"].strip() and isinstance(row.get("model"), str)
+        for row in result
+    ):
+        return None
+    pairs = frozenset((row["make"], row["model"]) for row in result)
+    if 0 < len(pairs) <= 1000:
+        with _AUTO_PAIR_LOCK:
+            _AUTO_PAIR_CACHE[key] = (time.monotonic() + 15, pairs)
+            _AUTO_PAIR_CACHE.move_to_end(key)
+            while len(_AUTO_PAIR_CACHE) > 64:
+                _AUTO_PAIR_CACHE.popitem(last=False)
+    return pairs
+
+
 @app.get("/api/auto-options")
 def mini_app_auto_options():
     """AUD-19: distinct database pairs supplement the unchanged built-in catalog."""
@@ -21079,16 +21264,7 @@ def mini_app_auto_options():
     started = time.perf_counter()
     pairs = None
     if os.environ.get("MM_AUTO_OPTIONS_RPC_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"}:
-        result = supabase_request(
-            "POST", "rpc/mm_auto_options_v1", payload={"p_city_ids": city_ids}
-        )
-        if isinstance(result, list) and all(
-            isinstance(row, dict)
-            and isinstance(row.get("make"), str) and bool(row["make"].strip())
-            and isinstance(row.get("model"), str)
-            for row in result
-        ):
-            pairs = {(row["make"], row["model"]) for row in result}
+        pairs = _auto_option_pairs(city_ids)
     if pairs is None:
         # Bounded legacy fallback only during RPC unavailability/rollback.
         # Never broaden a selected city scope on failure.
@@ -21424,7 +21600,9 @@ def mini_app_listings():
 
     category_id = None
     if category:
+        category_started = time.perf_counter()
         category_id = _supabase_category_id(category)
+        print(f"PERF listings_phase=category_lookup ms={(time.perf_counter()-category_started)*1000:.1f}")
         if not category_id:
             return jsonify({"items":[],"has_next":False,"total_hint":0})
 
@@ -21450,6 +21628,7 @@ def mini_app_listings():
         and not phone_like_search
     )
 
+    catalog_fetch_started = time.perf_counter()
     # AUD-02.1: overlap independent home ranking and cursor reads.
     home_ranking_needed = page == 0 and not category and not catalog_all and not q and not cursor_has_advanced_filters
     ranking_future = None
@@ -22201,6 +22380,7 @@ def mini_app_listings():
                 has_next = len(rows) > per_page
                 rows = rows[:per_page]
 
+    print(f"PERF listings_phase=catalog_fetch ms={(time.perf_counter()-catalog_fetch_started)*1000:.1f} rows={len(rows)}")
     # Home popularity uses the database ranking, independently of catalog pagination.
     popular_ids = []
     catalog_ids = [int(row["id"]) for row in rows]
