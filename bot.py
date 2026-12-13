@@ -25148,10 +25148,17 @@ def _deals_feed_rows(path, pilot):
                     raise ValueError("укажите время проверки с часовым поясом")
                 if until < observed.astimezone(timezone(timedelta(hours=4))).date():
                     raise ValueError("срок действия закончился до даты наблюдения")
+                # DEALS-31A-01: this feed is for current offers, not historical archives.
+                # Valid through the stated calendar day in Georgia (UTC+04:00).
+                if until < datetime.now(timezone(timedelta(hours=4))).date():
+                    raise ValueError("срок действия акции уже истёк")
                 price, old = amount(data["price"]), amount(data["old"])
                 if not 0 < price < old:
                     raise ValueError("цена должна быть положительной и ниже прежней")
                 discount = int((Decimal((old-price)*10000)/old).quantize(Decimal(1),rounding=ROUND_HALF_UP))
+                # Stage offers require at least one basis point; never invent a discount.
+                if discount < 1:
+                    raise ValueError("скидка слишком мала: менее 0,01% после округления")
                 product = {"name":data["name"], "source":store, "url":data["source_url"]}
                 category = data.get("category")
                 if category:
