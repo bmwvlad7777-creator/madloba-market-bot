@@ -10,7 +10,8 @@ import json
 import base64
 import time
 import threading
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
+from copy import deepcopy
 from datetime import datetime, timezone, timedelta
 import hmac
 import hashlib
@@ -181,6 +182,55 @@ HTTP_SESSION.mount("https://", _HTTP_ADAPTER)
 # Small shared pool lets independent Mini App reads overlap without creating
 # a new thread pool for every request.
 LISTING_READ_EXECUTOR = ThreadPoolExecutor(max_workers=8)
+
+# Share only concurrent public reads within one worker. Do not retain catalog
+# rows, visibility, current prices, search text or personalized responses.
+_CATALOG_READ_LOCK = threading.Lock()
+_CATALOG_IN_FLIGHT = {}
+_PRICE_HISTORY_CACHE = OrderedDict()
+_PRICE_HISTORY_TTL = 30.0
+_PRICE_HISTORY_LIMIT = 2048
+
+
+def _catalog_write_completed(path, params, payload):
+    table = path.strip("/")
+    if table not in {"listings", "mm_price_drop_events", "rpc/mm_save_initial_publication",
+                     "rpc/mm_queue_republish", "rpc/mm_finalize_republish", "rpc/mm_reject_republish"}:
+        return
+    if table == "mm_price_drop_events" and isinstance(payload, dict) and set(payload) == {"processed_at"}:
+        return  # Notification delivery does not change display data.
+    target = str((params or {}).get("id", "")) if table == "listings" else ""
+    with _CATALOG_READ_LOCK:
+        # Detach old futures so they cannot populate the cache after a write.
+        _CATALOG_IN_FLIGHT.clear()
+        if target.startswith("eq.") and target[3:].isascii() and target[3:].isdigit():
+            _PRICE_HISTORY_CACHE.pop(int(target[3:]), None)
+        else:
+            _PRICE_HISTORY_CACHE.clear()
+
+
+def _public_catalog_rpc(path, payload):
+    """Share identical in-flight RPCs before per-user data is attached."""
+    key = (path, json.dumps(payload, sort_keys=True, separators=(",", ":")))
+    with _CATALOG_READ_LOCK:
+        pending = _CATALOG_IN_FLIGHT.get(key)
+        if pending is None:
+            own = _CATALOG_IN_FLIGHT[key] = Future()
+    if pending is not None:
+        print("PERF listings_phase=catalog_shared rpc=" + path)
+        return deepcopy(pending.result())
+    try:
+        result = supabase_request("POST", path, payload=payload)
+        own.set_result(result)
+        return result
+    except BaseException as exc:
+        own.set_exception(exc)
+        raise
+    finally:
+        with _CATALOG_READ_LOCK:
+            if _CATALOG_IN_FLIGHT.get(key) is own:
+                del _CATALOG_IN_FLIGHT[key]
+
 
 # Fixed expiry per user. Loading another page must not extend older flags.
 _FAVORITE_FLAGS_LOCK = threading.Lock()
@@ -580,6 +630,8 @@ def supabase_request(method, path, params=None, payload=None):
             )
             return None
 
+        if method.upper() in {"POST", "PATCH", "DELETE"}:
+            _catalog_write_completed(path, params, payload)
         if not response.text:
             if _is_cursor_rpc:
                 print(f"PERF supabase_rpc_transport request_total_ms={_rpc_request_ms:.1f} status={response.status_code} bytes=0 json_parse_ms=0.0")
@@ -21382,7 +21434,7 @@ def _mm_usd_to_gel_display_rate():
 def _mm_read_home_ranking(payload):
     if os.environ.get("MM_POPULAR_CARDS_RPC_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"}:
         started = time.perf_counter()
-        ranking = supabase_request("POST", "rpc/mm_popular_listings_with_cards_v1", payload=payload)
+        ranking = _public_catalog_rpc("rpc/mm_popular_listings_with_cards_v1", payload)
         cards = {}
         required = {"id", "title", "description", "price", "currency", "price_usd", "address", "metadata", "phone", "channel_url", "created_at", "category_id", "city_id", "status", "expires_at"}
         try:
@@ -21412,7 +21464,7 @@ def _mm_read_home_ranking(payload):
             return ranking, cards
         except (ValueError, TypeError, KeyError, OverflowError):
             print(f"PERF listings_phase=popular_cards_read ms={(time.perf_counter() - started) * 1000:.1f} mode=fallback")
-    return supabase_request("POST", "rpc/mm_popular_listings", payload=payload), None
+    return _public_catalog_rpc("rpc/mm_popular_listings", payload), None
 
 
 # SEARCH-UNIVERSAL-01: same vocabulary and field rules as mm_cursor_text_matches.
@@ -21571,6 +21623,8 @@ def mini_app_listings():
     print(f"PERF listings_phase=telegram_auth ms={(time.perf_counter() - _perf_auth_started) * 1000:.1f} valid={int(bool(current_user))}")
     user_future = LISTING_READ_EXECUTOR.submit(_supabase_user_id, current_user.get("id")) if current_user else None
 
+    # Resolve category and city independently, including cold directory loads.
+    category_future = LISTING_READ_EXECUTOR.submit(_supabase_category_id, category) if category else None
     _perf_city_started = time.perf_counter()
     city_future = LISTING_READ_EXECUTOR.submit(_supabase_city_id, city) if city != "all" and not selected_city_slugs else None
     selected_city_ids = []
@@ -21601,8 +21655,8 @@ def mini_app_listings():
     category_id = None
     if category:
         category_started = time.perf_counter()
-        category_id = _supabase_category_id(category)
-        print(f"PERF listings_phase=category_lookup ms={(time.perf_counter()-category_started)*1000:.1f}")
+        category_id = category_future.result()
+        print(f"PERF listings_phase=category_lookup wait_ms={(time.perf_counter()-category_started)*1000:.1f}")
         if not category_id:
             return jsonify({"items":[],"has_next":False,"total_hint":0})
 
@@ -21647,8 +21701,7 @@ def mini_app_listings():
         except (TypeError, ValueError):
             cursor_id = None
         _perf_phase_started = time.perf_counter()
-        cursor_rows = supabase_request(
-            "POST",
+        cursor_rows = _public_catalog_rpc(
             "rpc/mm_search_cursor_listings_multi" if selected_city_ids else "rpc/mm_search_cursor_listings",
             payload={
                 **({"p_city_ids": selected_city_ids} if selected_city_ids else {"p_city_id": int(city_id)}),
@@ -22420,6 +22473,11 @@ def mini_app_listings():
         _supabase_photo_rows, [row.get("id") for row in rows]
     ) if rows else None
 
+    # Price history, like photos, can start before the user ID is available.
+    price_drop_future = LISTING_READ_EXECUTOR.submit(
+        _mm_read_price_drops, _price_history_keys(rows)
+    ) if rows else None
+
     # Only favorite flags need the user ID. Let the catalog and photo
     # queries make progress while the lookup is still running.
     _perf_user_wait_started = time.perf_counter()
@@ -22441,12 +22499,6 @@ def mini_app_listings():
         return result, (time.perf_counter() - _fav_worker_started) * 1000
 
     favorite_future = LISTING_READ_EXECUTOR.submit(_load_favorite_ids) if current_user_id and rows else None
-    # PERF-15: price history only needs the final set of listing IDs. Overlap
-    # its existing read with photo/favorite reads, using the same shared pool.
-    # Workers return events, never mutate public items or access Flask context.
-    price_drop_future = LISTING_READ_EXECUTOR.submit(
-        _mm_read_price_drops, [row["id"] for row in rows]
-    ) if rows else None
     _perf_phase_started = time.perf_counter()
     photo_rows = photo_future.result() if photo_future is not None else []
     _perf_photo_wait_done = time.perf_counter()
@@ -23441,24 +23493,75 @@ def _ss_notification_pass():
     print("SAVED SEARCH PASS END:", counts, flush=True)
 
 
-def _mm_read_price_drops(listing_ids):
-    """Fetch the same latest seven-day events without touching response items."""
+def _price_history_keys(items):
+    # A price/currency change from another worker must miss even a cached
+    # "no discount". Keep only the fingerprint, never a cached selling price.
+    return {int(x["id"]): (str(x.get("price")), str(x.get("currency"))) for x in items}
+
+
+def _mm_read_price_drops(keys):
+    """One batched query for missing histories. No network calls under the lock."""
     started = time.perf_counter()
-    ids = sorted({int(lid) for lid in listing_ids})
     latest = {}
-    if not ids:
-        return latest
+    missing = {}
+    waiting = {}
+    batch = Future()
+    with _CATALOG_READ_LOCK:
+        now = time.monotonic()
+        for lid, signature in keys.items():
+            cached = _PRICE_HISTORY_CACHE.get(lid)
+            if cached and cached[0] > now and cached[1] == signature:
+                _PRICE_HISTORY_CACHE.move_to_end(lid)
+                if cached[2] is not None:
+                    latest[lid] = cached[2]
+                continue
+            key = ("history", lid, signature)
+            pending = _CATALOG_IN_FLIGHT.get(key)
+            if pending is None:
+                missing[lid] = key
+                _CATALOG_IN_FLIGHT[key] = batch
+            else:
+                waiting[lid] = pending
     try:
-        cutoff = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
-        for event in _ss_pages("mm_price_drop_events", {
-            "select": "id,listing_id,old_price,new_price,currency,created_at",
-            "listing_id": "in.(" + ",".join(map(str, ids)) + ")",
-            "created_at": "gte." + cutoff,
-        }):
-            latest[int(event["listing_id"])] = event
+        # Resolve the batch we own before waiting for overlapping reads.
+        if missing:
+            fresh = {}
+            try:
+                cutoff = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
+                for event in _ss_pages("mm_price_drop_events", {
+                    "select": "id,listing_id,old_price,new_price,currency,created_at",
+                    "listing_id": "in.(" + ",".join(map(str, sorted(missing))) + ")",
+                    "created_at": "gte." + cutoff,
+                }):
+                    lid = int(event["listing_id"])
+                    if lid in missing:
+                        fresh[lid] = event  # _ss_pages returns ascending event IDs.
+            except BaseException as exc:
+                batch.set_exception(exc)
+                raise
+            else:
+                batch.set_result(fresh)
+                latest.update(fresh)
+            finally:
+                with _CATALOG_READ_LOCK:
+                    for lid, key in missing.items():
+                        if _CATALOG_IN_FLIGHT.get(key) is not batch:
+                            continue
+                        del _CATALOG_IN_FLIGHT[key]
+                        if batch.exception() is None:
+                            _PRICE_HISTORY_CACHE[lid] = (now + _PRICE_HISTORY_TTL, keys[lid], fresh.get(lid))
+                            _PRICE_HISTORY_CACHE.move_to_end(lid)
+                    while len(_PRICE_HISTORY_CACHE) > _PRICE_HISTORY_LIMIT:
+                        _PRICE_HISTORY_CACHE.popitem(last=False)
+        for lid, pending in waiting.items():
+            event = pending.result().get(lid)
+            if event is not None:
+                latest[lid] = event
         return latest
     finally:
-        print(f"PERF listings_phase=price_drops_read ms={(time.perf_counter() - started) * 1000:.1f} ids={len(ids)}")
+        print(f"PERF listings_phase=price_drops_read ms={(time.perf_counter()-started)*1000:.1f}"
+              f" ids={len(keys)} hits={len(keys)-len(missing)-len(waiting)}"
+              f" fetched={len(missing)} shared={len(waiting)}")
 
 
 def _mm_attach_price_drops(items, *, latest_future=None):
@@ -23470,14 +23573,21 @@ def _mm_attach_price_drops(items, *, latest_future=None):
         if not items:
             return
         latest = (latest_future.result() if latest_future is not None
-                  else _mm_read_price_drops(x["id"] for x in items))
+                  else _mm_read_price_drops(_price_history_keys(items)))
+        cutoff = datetime.now(timezone.utc) - timedelta(days=7)
         for item in items:
             event = latest.get(int(item["id"]))
-            if not event or item.get("currency") != event["currency"]:
+            if not event or item.get("currency") != event.get("currency"):
                 continue
-            old, new = Decimal(str(event["old_price"])), Decimal(str(event["new_price"]))
-            if old > new > 0 and Decimal(str(item.get("price"))) == new:
-                item["price_drop"] = {"old": str(old), "percent": float((old-new)*100/old), "created_at": event["created_at"]}
+            try:
+                created = datetime.fromisoformat(str(event["created_at"]).replace("Z", "+00:00"))
+                if created < cutoff:
+                    continue
+                old, new = Decimal(str(event["old_price"])), Decimal(str(event["new_price"]))
+                if old > new > 0 and Decimal(str(item.get("price"))) == new:
+                    item["price_drop"] = {"old": str(old), "percent": float((old-new)*100/old), "created_at": event["created_at"]}
+            except (ArithmeticError, KeyError, TypeError, ValueError):
+                continue
     except Exception as exc:
         print("PRICE DISPLAY ERROR:", repr(exc))
 
