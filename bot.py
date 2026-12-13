@@ -40,7 +40,9 @@ except ImportError:
 # НАСТРОЙКИ
 # ============================================================
 
-BOT_TOKEN = os.environ["BOT_TOKEN"]
+import sys
+_DEALS_IMPORT_MODE = __name__ == "__main__" and sys.argv[1:2] == ["deals-import"]
+BOT_TOKEN = "" if _DEALS_IMPORT_MODE else os.environ["BOT_TOKEN"]
 
 # Secret used to authenticate incoming Telegram webhook requests.
 WEBHOOK_SECRET = os.environ.get("WEBHOOK_SECRET", "").strip()
@@ -288,6 +290,7 @@ HTTP_SESSION.mount("http://", _HTTP_ADAPTER)
 # In-process only; mutation invalidation is immediate in this worker. The short
 # TTL bounds stale state from external DB changes and other Render workers.
 _MEDIA_VISIBILITY_TTL = 3.0
+_MEDIA_VISIBILITY_EPOCH = 0
 _MEDIA_VISIBILITY_MAX = 512
 _MEDIA_VISIBILITY = OrderedDict()
 _MEDIA_VISIBILITY_LOCK = threading.Lock()
@@ -305,15 +308,20 @@ def _media_visibility_get(listing_id):
         _MEDIA_VISIBILITY.move_to_end(listing_id)
         return [dict(row) for row in rows]
 
-def _media_visibility_put(listing_id, rows):
+def _media_visibility_put(listing_id, rows, epoch=None):
     with _MEDIA_VISIBILITY_LOCK:
+        if epoch is not None and epoch != _MEDIA_VISIBILITY_EPOCH:
+            return False
         _MEDIA_VISIBILITY[listing_id] = (time.monotonic() + _MEDIA_VISIBILITY_TTL, [dict(row) for row in rows])
         _MEDIA_VISIBILITY.move_to_end(listing_id)
         while len(_MEDIA_VISIBILITY) > _MEDIA_VISIBILITY_MAX:
             _MEDIA_VISIBILITY.popitem(last=False)
+        return True
 
 def _media_visibility_invalidate(listing_id=None):
+    global _MEDIA_VISIBILITY_EPOCH
     with _MEDIA_VISIBILITY_LOCK:
+        _MEDIA_VISIBILITY_EPOCH += 1
         if listing_id is None:
             _MEDIA_VISIBILITY.clear()
         else:
@@ -632,6 +640,10 @@ def supabase_request(method, path, params=None, payload=None):
 
         if method.upper() in {"POST", "PATCH", "DELETE"}:
             _catalog_write_completed(path, params, payload)
+            if path.strip("/") in {"listings", "listing_photos"}:
+                if path.strip("/") == "listing_photos":
+                    _invalidate_photo_rows(params, payload)
+                _media_visibility_invalidate()
         if not response.text:
             if _is_cursor_rpc:
                 print(f"PERF supabase_rpc_transport request_total_ms={_rpc_request_ms:.1f} status={response.status_code} bytes=0 json_parse_ms=0.0")
@@ -651,10 +663,6 @@ def supabase_request(method, path, params=None, payload=None):
                 f" upstream_ms={response.headers.get('x-kong-upstream-latency', 'na')}"
                 f" gateway_ms={response.headers.get('x-kong-proxy-latency', 'na')}"
             )
-        # Any successful listing/photo mutation invalidates the in-worker
-        # visibility snapshot. This also covers moderation and lifecycle paths.
-        if method.upper() in {"POST", "PATCH", "DELETE"} and path.strip("/") in {"listings", "listing_photos"}:
-            _media_visibility_invalidate()
         return result
     except Exception as error:
         if _is_cursor_rpc:
@@ -1548,60 +1556,100 @@ _CATALOG_PHOTO_TTL = 15.0
 _CATALOG_PHOTO_MAX_LISTINGS = 3000
 
 
+_PHOTO_READS = {}
+
+
+def _invalidate_photo_rows(params, payload):
+    # A bulk update, move or unknown filter can affect more than one listing.
+    target = str((params or {}).get("listing_id", ""))
+    with _CATALOG_PHOTO_LOCK:
+        if re.fullmatch(r"eq\.[0-9]{1,20}",target) and not (payload and "listing_id" in payload):
+            lid = int(target[3:])
+            _CATALOG_PHOTO_CACHE.pop(lid, None)
+            _PHOTO_READS.pop(lid, None)
+        else:
+            _CATALOG_PHOTO_CACHE.clear()
+            _PHOTO_READS.clear()
+
+
 def _supabase_photo_rows(listing_ids):
+    """Share overlapping reads from recent, home and category cards."""
     ids = list(dict.fromkeys(int(value) for value in listing_ids if str(value).isdigit()))
     if not ids:
         return []
-
-    now = time.monotonic()
-    cached = {}
-    missing = []
+    cached, waiting, missing = {}, {}, []
+    batch = Future()
     with _CATALOG_PHOTO_LOCK:
-        for listing_id in ids:
-            entry = _CATALOG_PHOTO_CACHE.get(listing_id)
+        now = time.monotonic()
+        for lid in ids:
+            entry = _CATALOG_PHOTO_CACHE.get(lid)
             if entry is not None and entry[0] > now:
-                cached[listing_id] = entry[1]
-                _CATALOG_PHOTO_CACHE.move_to_end(listing_id)
+                cached[lid] = entry[1]
+                _CATALOG_PHOTO_CACHE.move_to_end(lid)
+            elif lid in _PHOTO_READS:
+                waiting[lid] = _PHOTO_READS[lid]
             else:
-                missing.append(listing_id)
-                if entry is not None:
-                    _CATALOG_PHOTO_CACHE.pop(listing_id, None)
-
-    fresh = {}
+                _PHOTO_READS[lid] = batch
+                missing.append(lid)
     if missing:
-        values = ",".join(str(value) for value in missing)
-        result = supabase_request(
-            "GET", "listing_photos",
-            params={
-                "select": "listing_id,photo_url,sort_order",
-                "listing_id": f"in.({values})",
-                "order": "sort_order.asc",
-            },
-        )
-        if result is None:
-            # Preserve the existing catalog fallback on Supabase errors.
-            result = []
-        else:
-            for listing_id in missing:
-                fresh[listing_id] = []
-            for photo in result:
-                try:
-                    listing_id = int(photo.get("listing_id"))
-                except (TypeError, ValueError):
-                    continue
-                if listing_id in fresh:
-                    fresh[listing_id].append(dict(photo))
-            expires_at = time.monotonic() + _CATALOG_PHOTO_TTL
+        fresh = {}
+        try:
+            result = supabase_request("GET", "listing_photos", params={
+                "select":"listing_id,photo_url,sort_order",
+                "listing_id":"in.(" + ",".join(map(str,missing)) + ")",
+                "order":"sort_order.asc",
+            })
+            if isinstance(result,list):
+                fresh = {lid:[] for lid in missing}
+                for photo in result:
+                    try:
+                        lid = int(photo.get("listing_id"))
+                    except (ValueError,TypeError,AttributeError):
+                        continue
+                    if lid in fresh:
+                        fresh[lid].append(dict(photo))
+            batch.set_result(fresh)
+        except BaseException as exc:
+            batch.set_exception(exc)
+            raise
+        finally:
             with _CATALOG_PHOTO_LOCK:
-                for listing_id, photos in fresh.items():
-                    _CATALOG_PHOTO_CACHE[listing_id] = (expires_at, photos)
-                    _CATALOG_PHOTO_CACHE.move_to_end(listing_id)
+                expires = time.monotonic() + _CATALOG_PHOTO_TTL
+                for lid in missing:
+                    if _PHOTO_READS.get(lid) is batch:
+                        del _PHOTO_READS[lid]
+                        if lid in fresh and batch.exception() is None:
+                            _CATALOG_PHOTO_CACHE[lid] = (expires, fresh[lid])
+                            _CATALOG_PHOTO_CACHE.move_to_end(lid)
                 while len(_CATALOG_PHOTO_CACHE) > _CATALOG_PHOTO_MAX_LISTINGS:
                     _CATALOG_PHOTO_CACHE.popitem(last=False)
+        cached.update(fresh)
+    for lid, pending in waiting.items():
+        cached[lid] = pending.result().get(lid, [])
+    print(f"PERF catalog_photos ids={len(ids)} fetched={len(missing)} shared={len(waiting)}")
+    return [dict(photo) for lid in ids for photo in cached.get(lid, [])]
 
-    # Preserve requested listing order and each listing's photo sort order.
-    return [dict(photo) for listing_id in ids
-            for photo in (cached.get(listing_id) if listing_id in cached else fresh.get(listing_id, []))]
+
+def _seed_public_photos(rows, photos, epoch):
+    # Only use confirmed, unexpired public rows. No owner data or negative
+    # results enter the visibility cache. Ignore a read spanning a mutation.
+    grouped = {}
+    for photo in photos:
+        if photo.get("photo_url"):
+            grouped.setdefault(str(photo.get("listing_id")), []).append({
+                "photo_url":photo["photo_url"], "sort_order":photo.get("sort_order")})
+    threshold = datetime.now(timezone.utc) + timedelta(seconds=_MEDIA_VISIBILITY_TTL)
+    count = 0
+    for row in rows:
+        if row.get("status") != "published" or str(row.get("id")) not in grouped:
+            continue
+        try:
+            expiry = datetime.fromisoformat(str(row["expires_at"]).replace("Z","+00:00"))
+            if expiry > threshold and _media_visibility_put(int(row["id"]), grouped[str(row["id"])], epoch):
+                count += 1
+        except (KeyError, ValueError, TypeError):
+            continue
+    return count
 
 
 def _attach_catalog_photos(rows):
@@ -3086,7 +3134,8 @@ def send_listing_catalog(chat_id, key, sub, page=0):
     ])
     send(chat_id, "Выберите действие:", keyboard)
 
-load_published_listings()
+if not _DEALS_IMPORT_MODE:
+    load_published_listings()
 
 
 # ============================================================
@@ -21682,6 +21731,7 @@ def mini_app_listings():
         and not phone_like_search
     )
 
+    media_epoch = _MEDIA_VISIBILITY_EPOCH
     catalog_fetch_started = time.perf_counter()
     # AUD-02.1: overlap independent home ranking and cursor reads.
     home_ranking_needed = page == 0 and not category and not catalog_all and not q and not cursor_has_advanced_filters
@@ -22512,33 +22562,7 @@ def mini_app_listings():
         photo_url = photo.get("photo_url")
         if listing_id and photo_url:
             photos_by_listing.setdefault(listing_id, []).append(photo_url)
-    # PERF: The catalog has already fetched these published listings and their
-    # ordered photos. Reuse that verified snapshot for the first /media calls
-    # instead of making one additional PostgREST request per visible card.
-    # Keep the existing 3-second TTL and all mutation invalidation unchanged.
-    _visibility_seeded = 0
-    _photos_for_visibility = {}
-    for _photo in photo_rows:
-        _photo_id = _photo.get("listing_id")
-        if _photo_id is not None and _photo.get("photo_url"):
-            _photos_for_visibility.setdefault(str(_photo_id), []).append({
-                "photo_url": _photo["photo_url"],
-                "sort_order": _photo.get("sort_order"),
-            })
-    _now_visibility = datetime.now(timezone.utc)
-    for _listing in rows:
-        if str(_listing.get("status") or "") != "published":
-            continue
-        try:
-            _expiry = datetime.fromisoformat(str(_listing.get("expires_at") or "").replace("Z", "+00:00"))
-            if _expiry.tzinfo is None or _expiry <= _now_visibility + timedelta(seconds=_MEDIA_VISIBILITY_TTL):
-                continue
-        except (ValueError, TypeError):
-            continue
-        _lid = _listing.get("id")
-        if _lid is not None:
-            _media_visibility_put(int(_lid), _photos_for_visibility.get(str(_lid), []))
-            _visibility_seeded += 1
+    _visibility_seeded = _seed_public_photos(rows, photo_rows, media_epoch)
     if _visibility_seeded:
         print(f"PERF listings_phase=media_visibility_seeded count={_visibility_seeded}")
     items = []
@@ -23756,14 +23780,17 @@ def mini_app_recent_listings():
     ids = list(dict.fromkeys(parts))
     if not ids:
         return jsonify({"items": []})
+    media_epoch = _MEDIA_VISIBILITY_EPOCH
     rows = supabase_request("GET", "listings", params={
-        "select": "id,title,price,currency,price_usd,metadata",
+        "select": "id,title,price,currency,price_usd,metadata,status,expires_at",
         "id": "in.(" + ",".join(ids) + ")",
         "status": "eq.published", "expires_at": "gt." + _utc_now_iso(), "limit": "10",
     })
     if not isinstance(rows, list):
         return jsonify({"error": "db_unavailable"}), 503
     photos = _supabase_photo_rows([r["id"] for r in rows]) if rows else []
+    seeded = _seed_public_photos(rows, photos, media_epoch)
+    print(f"PERF recent_photos seeded={seeded}")
     photo_ids = {str(p.get("listing_id")) for p in photos if p.get("photo_url")}
     by_id = {}
     for r in rows:
@@ -24012,6 +24039,7 @@ def mini_app_media(listing_id, index):
     # Fetch publication/expiry state and the ordered photo list in one
     # PostgREST request. The previous implementation made two database
     # round trips for every card photo, adding latency when a page has 20 cards.
+    media_epoch = _MEDIA_VISIBILITY_EPOCH
     cached_visibility = _media_visibility_get(listing_id)
     _visibility_cache_hit = cached_visibility is not None
     if cached_visibility is not None:
@@ -24036,7 +24064,7 @@ def mini_app_media(listing_id, index):
                     },
                 )
                 if joined:
-                    _media_visibility_put(listing_id, joined[0].get("listing_photos") or [])
+                    _media_visibility_put(listing_id, joined[0].get("listing_photos") or [], media_epoch)
     # PERF-11: measure the mandatory visibility lookup separately from image work.
     _media_visibility_ms = (time.perf_counter() - _perf_started) * 1000
     owner_media_authorized = False
@@ -24235,7 +24263,8 @@ def restore_moderation_counter():
         print("RUNTIME STATE WARNING: invalid moderation counter; using 1")
 
 
-restore_moderation_counter()
+if not _DEALS_IMPORT_MODE:
+    restore_moderation_counter()
 
 
 # ============================================================
@@ -24291,7 +24320,9 @@ def webhook():
 # ЗАПУСК ИЛИ ОДНОРАЗОВАЯ ЗАДАЧА CRON
 # ============================================================
 
-if os.environ.get("MM_LISTING_LIFECYCLE_ONCE", "").strip() == "1":
+if _DEALS_IMPORT_MODE:
+    pass
+elif os.environ.get("MM_LISTING_LIFECYCLE_ONCE", "").strip() == "1":
     # Cron Job imports this module and explicitly calls run_listing_lifecycle_once().
     # Do not reset Telegram commands/webhook or start a resident background thread.
     print("MADLOBA CRON MODE: startup side effects skipped")
@@ -24301,6 +24332,10 @@ else:
         "===== BOT START ====="
     )
 
+
+    # Load the city directory while Telegram is initialized. The existing
+    # /app warmup remains the fallback after a failed lookup or expiry.
+    _warm_city_directory()
 
     # Проверяем токен
     print(
@@ -24531,11 +24566,11 @@ def _md28b_create_pilot():
         if any(x in name for x in RULES['household']): return 'household','title_rule'
         hits=[cat for cat,terms in RULES.items() if cat!='household' and any(t in name for t in terms)]
         return (hits[0],'title_rule') if len(hits)==1 else ('unknown','unclassified')
-    def search_text(r,cat):
+    def search_text(r,cat,translations=()):
         n=norm(r['name']); aliases=[]
         for t,*words in TERMS:
             if t in n: aliases.extend(words)
-        return norm(' '.join([n,r['source'],*LABELS[cat],*aliases]))
+        return norm(' '.join([n,r['source'],*LABELS[cat],*aliases,*translations]))
     def labels(lang): return {k:v[LANGS.index(lang)] for k,v in LABELS.items()}
 
 
@@ -24893,6 +24928,9 @@ def _md28b_create_pilot():
             raw=raw.replace('<script defer src="https://telegram.org/js/telegram-web-app.js?64"></script>',shim,1)
         assert raw.count('}init();</script>')==1
         raw=raw.replace('/private/','/deals/api/').replace("const storageKey='madloba.deals.private.v21'+(OFFLINE?'.demo':'');",f"const storageKey='madloba.deals.pilot.v27.{uid}';")
+        if backend()=='demo':
+            # Synthetic IDs must survive a reload, only in the isolated demo.
+            raw=raw.replace('/^[a-f0-9]{64}$/', '/^(?:[a-f0-9]{64}|demo-[0-7])$/')
         if backend()=='postgres':
             # Separate local favorites/basket from the eight synthetic products.
             raw=raw.replace(f'madloba.deals.pilot.v27.{uid}',f'madloba.deals.stage.v30.{uid}')
@@ -25045,7 +25083,7 @@ def _md28b_create_pilot():
         return True
 
 
-    return types.SimpleNamespace(config=config, Gateway=Gateway, market_html=market_html, pilot_command=pilot_command, server=server, DB=DB, SLOTS=SLOTS, issue=issue, read_token=read_token, deals_page=deals_page)
+    return types.SimpleNamespace(classify=classify, search_text=search_text, config=config, Gateway=Gateway, market_html=market_html, pilot_command=pilot_command, server=server, DB=DB, SLOTS=SLOTS, issue=issue, read_token=read_token, deals_page=deals_page)
 
 # DEALS-29A: cache compressed pilot HTML; no new bot or scheduler.
 from functools import lru_cache as _md29_cache
@@ -25054,7 +25092,7 @@ def _md29_market_gzip(html):
     return gzip.compress(html.encode("utf-8"), compresslevel=6, mtime=0)
 
 _md27 = None
-if os.environ.get("MADLOBA_DEALS_PILOT", "1") == "1":
+if not _DEALS_IMPORT_MODE and os.environ.get("MADLOBA_DEALS_PILOT", "1") == "1":
     try:
         _md27_candidate = _md28b_create_pilot()
         if _md27_candidate.config() is not None:
@@ -25063,7 +25101,133 @@ if os.environ.get("MADLOBA_DEALS_PILOT", "1") == "1":
     except Exception:
         print("DEALS-27A pilot unavailable; Market remains enabled")
 
-if __name__ == "__main__":
+def _deals_feed_rows(path, pilot):
+    """Validate the complete CSV locally before opening a database transaction."""
+    import csv
+    from decimal import Decimal, ROUND_HALF_UP
+    from datetime import date
+    from urllib.parse import urlsplit
+
+    required = {"store", "sku", "name", "price", "old", "city", "valid_until", "observed", "source_url"}
+    optional = {"scope", "category", "bundle", "title_ru", "title_en", "title_uk"}
+    seen, rows = set(), []
+
+    def amount(raw):
+        if not re.fullmatch(r"[0-9]{1,7}([.,][0-9]{1,2})?", raw):
+            raise ValueError("цена должна быть указана в лари с точностью до тетри")
+        return int(Decimal(raw.replace(",", "."))*100)
+
+    with open(path, encoding="utf-8-sig", newline="") as f:
+        reader = csv.DictReader(f, strict=True)
+        names = reader.fieldnames or []
+        if len(set(names)) != len(names) or not required.issubset(names) or set(names)-required-optional:
+            raise ValueError("проверьте заголовки столбцов по шаблону")
+        for source in reader:
+            try:
+                if None in source or None in source.values():
+                    raise ValueError("неверное количество полей")
+                data = {k:v.strip() for k,v in source.items()}
+                if not all(data[k] for k in required-{"city"}):
+                    raise ValueError("пропущено обязательное поле")
+                if len(rows) >= 10000:
+                    raise ValueError("допускается до 10000 строк в одном файле")
+                if any(len(v) > (2048 if k=="source_url" else 250) or "\x00" in v for k,v in data.items()):
+                    raise ValueError("слишком длинное или повреждённое поле")
+                store, city = data["store"], data["city"]
+                if len(store)>80 or store.casefold()=="all" or city not in ("","Batumi","Kutaisi","Tbilisi"):
+                    raise ValueError("проверьте название магазина и город")
+                parsed = urlsplit(data["source_url"])
+                if parsed.scheme!="https" or not parsed.hostname or parsed.username is not None:
+                    raise ValueError("нужна ссылка HTTPS на источник")
+                scope = data.get("scope") or "unknown"
+                if scope not in ("unknown","online_catalog_candidate") or data.get("bundle","") not in ("","0","1"):
+                    raise ValueError("неизвестный канал продаж или тип комплекта")
+                observed = datetime.fromisoformat(data["observed"].replace("Z","+00:00"))
+                until = date.fromisoformat(data["valid_until"])
+                if observed.tzinfo is None or observed > datetime.now(timezone.utc)+timedelta(minutes=5):
+                    raise ValueError("укажите время проверки с часовым поясом")
+                if until < observed.astimezone(timezone(timedelta(hours=4))).date():
+                    raise ValueError("срок действия закончился до даты наблюдения")
+                price, old = amount(data["price"]), amount(data["old"])
+                if not 0 < price < old:
+                    raise ValueError("цена должна быть положительной и ниже прежней")
+                discount = int((Decimal((old-price)*10000)/old).quantize(Decimal(1),rounding=ROUND_HALF_UP))
+                product = {"name":data["name"], "source":store, "url":data["source_url"]}
+                category = data.get("category")
+                if category:
+                    if category not in pilot.server.labels("ru"):
+                        raise ValueError("неизвестная категория")
+                    basis = "feed"
+                else:
+                    category, basis = pilot.classify(product)
+                identity = [store.casefold(),data["sku"],city,scope]
+                key = hashlib.sha256(json.dumps(identity,ensure_ascii=False).encode()).hexdigest()
+                if key in seen:
+                    raise ValueError("повтор магазина, артикула, города и канала")
+                seen.add(key)
+                translations = {lang:data["title_"+lang] for lang in ("ru","en","uk") if data.get("title_"+lang)}
+                search = pilot.search_text(product,category,translations.values())
+                rows.append((key,store,data["name"],search,category,basis,
+                             price,old,discount,city or None,scope,int(data.get("bundle") or 0),
+                             observed,data["source_url"],until,json.dumps(translations,ensure_ascii=False)))
+            except ValueError as exc:
+                raise ValueError(f"строка {reader.line_num}: {exc}") from None
+    if not rows:
+        raise ValueError("пустой файл")
+    return rows
+
+
+def _deals_save_feed(rows):
+    """Run separately from the WSGI server with a restricted writer account."""
+    import psycopg
+    dsn = os.environ.get("MADLOBA_DEALS_IMPORT_DSN","").strip()
+    if not dsn or dsn == os.environ.get("MADLOBA_DEALS_PG_DSN","").strip():
+        raise ValueError("нужна отдельная настройка MADLOBA_DEALS_IMPORT_DSN")
+    with psycopg.connect(dsn, sslmode="verify-full", connect_timeout=5,
+                         options="-c search_path=pg_catalog -c statement_timeout=30000 -c lock_timeout=3000") as conn:
+        role = conn.execute("""SELECT current_user, rolsuper, rolbypassrls, rolcreaterole, rolcreatedb
+                              FROM pg_catalog.pg_roles WHERE rolname=current_user""").fetchone()
+        if not role or role[0] != "madloba_deals_stage_importer" or any(role[1:]):
+            raise ValueError("нужна ограниченная роль madloba_deals_stage_importer")
+        with conn.cursor() as cur:
+            cur.executemany("""
+                INSERT INTO madloba_deals_stage.feed AS current_offer
+                (id,store,name,search_text,category,category_basis,price,old,discount,city,scope,bundle,
+                 observed,source_url,valid_until,titles)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb)
+                ON CONFLICT (id) DO UPDATE SET
+                    store=excluded.store, name=excluded.name, search_text=excluded.search_text,
+                    category=excluded.category, category_basis=excluded.category_basis,
+                    price=excluded.price, old=excluded.old, discount=excluded.discount,
+                    bundle=excluded.bundle, observed=excluded.observed, source_url=excluded.source_url,
+                    valid_until=excluded.valid_until, titles=excluded.titles
+                WHERE excluded.observed > current_offer.observed
+            """,sorted(rows,key=lambda row:row[0]))
+            return cur.rowcount
+
+
+def _deals_import_main():
+    import argparse, csv
+    parser = argparse.ArgumentParser(description="Madloba Deals · проверка и импорт скидок из CSV")
+    parser.add_argument("csv")
+    parser.add_argument("--apply", action="store_true", help="записать в отдельную базу Deals")
+    args = parser.parse_args(sys.argv[2:])
+    try:
+        rows = _deals_feed_rows(args.csv, _md28b_create_pilot())
+        if args.apply:
+            count = _deals_save_feed(rows)
+            print(f"Deals: обработано {len(rows)}, добавлено или обновлено {count}, без изменений {len(rows)-count}")
+        else:
+            print(f"Deals: проверено {len(rows)}. Запись отключена.")
+    except (ValueError,csv.Error) as exc:
+        parser.error(str(exc))
+    except Exception as exc:
+        parser.error("Импорт не подтверждён. Проверьте файл и подключение Deals ("+type(exc).__name__+")")
+
+
+if _DEALS_IMPORT_MODE:
+    _deals_import_main()
+elif __name__ == "__main__":
 
     app.run(
 
