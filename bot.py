@@ -24741,10 +24741,10 @@ def _md28b_create_pilot():
             c.close()
             raise
 
-    # DEALS-35-PREVIEW: opt-in, authenticated, read-only catalogue.
-    # Never change the demo or the legacy PostgreSQL catalogue when disabled.
+    # DEALS-36: real read-only catalogue for all authenticated Telegram users.
+    # An explicit zero keeps the existing legacy rollback path.
     def real_preview():
-        return backend()=='postgres' and os.getenv('MADLOBA_DEALS_REAL_PREVIEW','0')=='1'
+        return backend()=='postgres' and os.getenv('MADLOBA_DEALS_REAL_PREVIEW','1')=='1'
 
     def catalogue_relation():
         return 'madloba_deals_stage.catalog_preview_rows_v1()' if real_preview() else 'offers'
@@ -24883,8 +24883,8 @@ def _md28b_create_pilot():
     TTL=900
 
     def config():
-        # Demo behavior unchanged. PostgreSQL requires explicit approval, a DSN,
-        # a separate secret and a strict, nonempty tester allowlist.
+        # PostgreSQL still requires explicit approval, a DSN and a separate secret.
+        # Only the legacy/test catalogue retains the tester allowlist.
         if os.getenv('MADLOBA_DEALS_PILOT','1')!='1':return None
         mode=backend()
         if mode not in ('demo','postgres'):return None
@@ -24896,6 +24896,10 @@ def _md28b_create_pilot():
         else:
             if not BOT_TOKEN:return None
             secret=hmac.new(BOT_TOKEN.encode(),b'Madloba/Deals/session/v29',hashlib.sha256).digest()
+        # All verified Telegram users may open the real catalogue.
+        # Keep authentication and the signed session cookie; do not expose database access.
+        if real_preview():
+            return hmac.new(secret,b'Madloba/Deals/stage/v30A',hashlib.sha256).digest(),set()
         raw_ids=os.getenv('MADLOBA_DEALS_TEST_IDS','').strip()
         ids={x.strip() for x in raw_ids.split(',') if re.fullmatch(r'[1-9][0-9]{0,19}',x.strip())}
         if raw_ids and not ids:return None
@@ -24963,6 +24967,22 @@ def _md28b_create_pilot():
                 'სატესტო მონაცემები.':'დაუდასტურებელი მონაცემები.',
             }
             for before,after in texts.items():raw=raw.replace(before,after)
+            if real_preview():
+                public_texts={
+                    'Закрытый каталог — цены и наличие не подтверждены':'Каталог скидок — уточняйте цену и наличие в магазине',
+                    'Private catalogue — prices and availability unverified':'Deals catalogue — check prices and availability in store',
+                    'დახურული კატალოგი — ფასები და ხელმისაწვდომობა დაუდასტურებელია':'აქციების კატალოგი — ფასი და ხელმისაწვდომობა გადაამოწმეთ მაღაზიაში',
+                    'Закритий каталог — ціни та наявність не підтверджено':'Каталог знижок — уточнюйте ціну та наявність у магазині',
+                    'Закрытый прототип · снимок 09.12.2026':'Madloba Deals · Каталог скидок',
+                    'Private prototype · snapshot 09 Dec 2026':'Madloba Deals · Deals catalogue',
+                    'დახურული პროტოტიპი · 09.12.2026':'Madloba Deals · აქციების კატალოგი',
+                    'Закритий прототип · знімок 09.12.2026':'Madloba Deals · Каталог знижок',
+                    'Закрытая версия':'Madloba Deals',
+                    'Private preview':'Madloba Deals',
+                    'დახურული ვერსია':'Madloba Deals',
+                    'Закрита версія':'Madloba Deals',
+                }
+                for before,after in public_texts.items():raw=raw.replace(before,after)
         code='window.MD27_USER='+json.dumps(uid)+';'+assets['switch.js']
         if initial is not None:
             # JSON inside a script must not allow catalog text to terminate the tag.
@@ -25094,7 +25114,7 @@ def _md28b_create_pilot():
             url=urlsplit(app_url)
             if url.scheme!='https' or not url.hostname or url.username or url.password or url.path.rstrip('/')!='/app':raise ValueError()
             target=urlunsplit((url.scheme,url.netloc,'/app','deals_pilot=1',''))
-            send(int(uid),('Madloba: закрытый каталог. Цены и наличие не подтверждены.' if backend()=='postgres' else 'Madloba: закрытый тест переключения. Товары и цены условные.'),[[{'text':'Открыть Market / Deals','web_app':{'url':target}}]])
+            send(int(uid),('Madloba Deals: каталог скидок. Уточняйте цену и наличие в магазине.' if real_preview() else 'Madloba: закрытый каталог. Цены и наличие не подтверждены.' if backend()=='postgres' else 'Madloba: закрытый тест переключения. Товары и цены условные.'),[[{'text':'Открыть Market / Deals','web_app':{'url':target}}]])
         except Exception:
             # Never fall through into a listing draft for a recognized tester command.
             pass
