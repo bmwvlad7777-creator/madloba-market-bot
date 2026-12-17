@@ -24741,6 +24741,14 @@ def _md28b_create_pilot():
             c.close()
             raise
 
+    # DEALS-35-PREVIEW: opt-in, authenticated, read-only catalogue.
+    # Never change the demo or the legacy PostgreSQL catalogue when disabled.
+    def real_preview():
+        return backend()=='postgres' and os.getenv('MADLOBA_DEALS_REAL_PREVIEW','0')=='1'
+
+    def catalogue_relation():
+        return 'madloba_deals_stage.catalog_preview_rows_v1()' if real_preview() else 'offers'
+
     def query(db, args, existing=None):
         allowed={'q','store','city','scope','sort','limit','offset','category','lang'}
         if set(args)-allowed or any(len(v)!=1 for v in args.values()): raise ValueError('Invalid parameters')
@@ -24758,12 +24766,20 @@ def _md28b_create_pilot():
             if val and val!='all':
                 clauses.append(col+'=?'); values.append(val)
         if q.strip():
-            clauses.append('(instr(search_text,?)>0 OR EXISTS (SELECT 1 FROM translations t WHERE t.offer_id=offers.id AND t.original=offers.name AND instr(t.title_norm,?)>0))'); values.extend([norm(q),norm(q)])
+            if real_preview():
+                clauses.append('instr(search_text,?)>0'); values.append(norm(q))
+            else:
+                clauses.append('(instr(search_text,?)>0 OR EXISTS (SELECT 1 FROM translations t WHERE t.offer_id=offers.id AND t.original=offers.name AND instr(t.title_norm,?)>0))'); values.extend([norm(q),norm(q)])
         where=' WHERE '+' AND '.join(clauses) if clauses else ''
         from contextlib import nullcontext
         with (closing(connect(db)) if existing is None else nullcontext(existing)) as c:
-            total=c.execute('SELECT count(*) AS total FROM offers'+where,values).fetchone()['total']
-            rows=c.execute('SELECT id,store,name,category,category_basis,price,old,discount,city,scope,days,bundle,observed,(SELECT title FROM translations t WHERE t.offer_id=offers.id AND t.original=offers.name AND t.lang=?) AS translated_name,(SELECT state FROM image_candidates m WHERE m.offer_id=offers.id) AS image_status FROM offers'+where+' ORDER BY '+orders[sort]+' LIMIT ? OFFSET ?',[lang]+values+[limit,offset]).fetchall()
+            relation=catalogue_relation()
+            total=c.execute('SELECT count(*) AS total FROM '+relation+where,values).fetchone()['total']
+            if real_preview():
+                fields="id,store,name,category,category_basis,price,old,discount,city,scope,days,bundle,observed,CASE CAST(? AS text) WHEN 'ru' THEN name_ru WHEN 'en' THEN name_en WHEN 'uk' THEN name_uk ELSE NULL END AS translated_name,image_status"
+                rows=c.execute('SELECT '+fields+' FROM '+relation+where+' ORDER BY '+orders[sort]+' LIMIT ? OFFSET ?',[lang]+values+[limit,offset]).fetchall()
+            else:
+                rows=c.execute('SELECT id,store,name,category,category_basis,price,old,discount,city,scope,days,bundle,observed,(SELECT title FROM translations t WHERE t.offer_id=offers.id AND t.original=offers.name AND t.lang=?) AS translated_name,(SELECT state FROM image_candidates m WHERE m.offer_id=offers.id) AS image_status FROM offers'+where+' ORDER BY '+orders[sort]+' LIMIT ? OFFSET ?',[lang]+values+[limit,offset]).fetchall()
         items=[]
         for row in rows:
             r=dict(row)
@@ -24789,9 +24805,9 @@ def _md28b_create_pilot():
         if lang not in LANGS:raise ValueError('Invalid language')
         args={k:list(v) for k,v in args.items()}
         with closing(connect(db)) as c:
-            stores=[dict(row) for row in c.execute('SELECT store,count(*) AS count FROM offers GROUP BY store ORDER BY store')]
-            campaigns=[dict(row) for row in c.execute('SELECT * FROM campaigns ORDER BY id')]
-            counts={row['category']:row['count'] for row in c.execute('SELECT category,count(*) AS count FROM offers GROUP BY category')}
+            stores=[dict(row) for row in c.execute('SELECT store,count(*) AS count FROM '+catalogue_relation()+' GROUP BY store ORDER BY store')]
+            campaigns=[] if real_preview() else [dict(row) for row in c.execute('SELECT * FROM campaigns ORDER BY id')]
+            counts={row['category']:row['count'] for row in c.execute('SELECT category,count(*) AS count FROM '+catalogue_relation()+' GROUP BY category')}
             categories=[{'id':k,'label':v,'count':counts.get(k,0)} for k,v in labels(lang).items()]
             # A stored shop/category may have disappeared since the last visit.
             if args.get('store',[''])[0] not in ('',*(row['store'] for row in stores)):args['store']=['']
@@ -24823,7 +24839,7 @@ def _md28b_create_pilot():
         # Distinguish database configuration changes without retaining DSN text in cache keys.
         if mode=='postgres' and not config():raise RuntimeError('stage disabled')
         fingerprint=hashlib.sha256(os.getenv('MADLOBA_DEALS_PG_DSN','').encode()).digest() if mode=='postgres' else b''
-        key=(mode,fingerprint,lang,city)
+        key=(mode,real_preview(),fingerprint,lang,city)
         with _bootstrap_cache_lock:
             now=time.monotonic()
             for k,(expiry,_) in list(_bootstrap_cache.items()):
@@ -25005,7 +25021,7 @@ def _md28b_create_pilot():
                     if env.get('HTTP_X_MADLOBA_DEALS_OVERLAY')=='1':
                         print('PERF deals_open_check ms=%.1f backend=%s mode=deferred'%((time.perf_counter()-started)*1000,backend()),flush=True)
                     else:
-                        with closing(server.connect(DB)) as c:c.execute('SELECT id FROM offers LIMIT 1').fetchone()
+                        with closing(server.connect(DB)) as c:c.execute('SELECT id FROM '+catalogue_relation()+' LIMIT 1').fetchone()
                         print('PERF deals_open_check ms=%.1f backend=%s mode=probe'%((time.perf_counter()-started)*1000,backend()),flush=True)
                     cookie=f'{COOKIE}={issue(uid,cfg[0])}; Max-Age={TTL}; Path=/deals; HttpOnly; Secure; SameSite=Strict'
                     return r('200 OK',{'ready':True,'user_id':uid},extra=[('Set-Cookie',cookie)])
@@ -25043,11 +25059,13 @@ def _md28b_create_pilot():
                     if set(a)-{'lang'} or any(len(v)!=1 for v in a.values()):raise ValueError()
                     lang=a.get('lang',['ru'])[0]
                     if lang not in server.LANGS:raise ValueError()
-                    with closing(server.connect(DB)) as c:counts={row['category']:row['count'] for row in c.execute('SELECT category,count(*) AS count FROM offers GROUP BY category')}
+                    with closing(server.connect(DB)) as c:counts={row['category']:row['count'] for row in c.execute('SELECT category,count(*) AS count FROM '+catalogue_relation()+' GROUP BY category')}
                     return r('200 OK',{'categories':[{'id':k,'label':v,'count':counts.get(k,0)} for k,v in server.labels(lang).items()],'taxonomy_version':server.VERSION,'private':True})
                 if path in ('/deals/api/stores','/deals/api/campaigns'):
                     if qs:raise ValueError()
-                    with closing(server.connect(DB)) as c:rows=c.execute('SELECT store,count(*) AS count FROM offers GROUP BY store ORDER BY store' if path.endswith('stores') else 'SELECT * FROM campaigns ORDER BY id').fetchall()
+                    if real_preview() and path.endswith('campaigns'):rows=[]
+                    else:
+                        with closing(server.connect(DB)) as c:rows=c.execute('SELECT store,count(*) AS count FROM '+catalogue_relation()+' GROUP BY store ORDER BY store' if path.endswith('stores') else 'SELECT * FROM campaigns ORDER BY id').fetchall()
                     return r('200 OK',{'stores' if path.endswith('stores') else 'items':[dict(x) for x in rows],'private':True})
                 return r('404 Not Found',{'error':'not found'})
             except ValueError:return r('400 Bad Request',{'error':'invalid parameters'})
