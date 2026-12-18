@@ -24735,7 +24735,11 @@ def _md28b_create_pilot():
                 raise RuntimeError('stage reader role required')
             if conn.execute("SHOW transaction_read_only").fetchone()['transaction_read_only']!='on':
                 raise RuntimeError('stage read-only required')
-            _four_ready[0]=conn.execute("SELECT to_regclass('madloba_deals_stage.four_live_v2') IS NOT NULL AS ready").fetchone()['ready']
+            features=conn.execute("""SELECT
+                to_regclass('madloba_deals_stage.four_live_v2') IS NOT NULL AS four_ready,
+                coalesce(has_table_privilege(current_user,to_regclass('madloba_deals_stage.deals_ru_08'),'SELECT'),false) AS ru_ready""").fetchone()
+            _four_ready[0]=features['four_ready']
+            _ru08_ready[0]=features['ru_ready']
             return conn
         except Exception as exc:
             report_stage_error(exc,'role_checks')
@@ -24774,6 +24778,7 @@ def _md28b_create_pilot():
         return url if pattern and isinstance(url,str) and len(url)<=700 and re.fullmatch(pattern,url) else None
 
     _four_ready=[False]
+    _ru08_ready=[False]
     def four_enabled():
         return _four_ready[0] and os.getenv('MADLOBA_DEALS_FOUR','1')=='1'
     # Fixed vocabulary only. No request or feed content is interpolated.
@@ -24788,6 +24793,19 @@ def _md28b_create_pilot():
     _md07_values=','.join('('+','.join(map(_md42_literal,(k,v,norm(v))))+')'
                           for k,v in _md07_titles.items())
     def catalogue_relation():
+        if not real_preview() or not _ru08_ready[0] or os.getenv('MADLOBA_DEALS_RU08','1')!='1':
+            return _catalogue07()
+        # Exact source keys. Preserve translations already stored by the original importer.
+        return """(SELECT p.id,p.store,p.name,
+            coalesce(p.search_text,'')||' '||lower(coalesce(dict08.title_ru,'')) AS search_text,
+            p.category,p.category_basis,p.price,p.old,p.discount,p.city,p.scope,p.days,p.bundle,p.observed,
+            CASE WHEN nullif(trim(p.name_ru),'') IS NULL OR trim(p.name_ru)=trim(p.name)
+                 THEN coalesce(dict08.title_ru,nullif(trim(p.name_ru),'')) ELSE p.name_ru END AS name_ru,
+            p.name_en,p.name_uk,p.image_status
+            FROM (SELECT * FROM """+_catalogue07(True)+""") p
+            LEFT JOIN madloba_deals_stage.deals_ru_08 dict08 ON dict08.original=btrim(p.name)) AS md08"""
+
+    def _catalogue07(external=False):
         if not real_preview(): return 'offers'
         # DEALS-39: recognize explicit product type before flavour/ingredient words.
         # Keep source classification otherwise; no change to the stage database.
@@ -24800,7 +24818,7 @@ def _md28b_create_pilot():
             CASE WHEN tr07.title_ru IS NOT NULL AND (coalesce(trim(name_ru),'')='' OR trim(name_ru)=trim(name))
                  THEN tr07.title_ru ELSE name_ru END AS name_ru,name_en,name_uk,image_status
             FROM madloba_deals_stage.catalog_preview_rows_v1() src07
-            LEFT JOIN (VALUES """+_md07_values+""") AS tr07(original07,title_ru,alias_ru)
+            LEFT JOIN (VALUES """+(" (NULL::text,NULL::text,NULL::text) " if external else _md07_values)+""") AS tr07(original07,title_ru,alias_ru)
             ON src07.store='Agrohub' AND trim(src07.name)=tr07.original07) AS md39_catalogue"""
         if not four_enabled():return base
         return """(SELECT id::text,store::text,name::text,search_text::text,category::text,category_basis::text,
@@ -24808,7 +24826,7 @@ def _md28b_create_pilot():
            name_ru::text,name_en::text,name_uk::text,image_status::text FROM """+base+"""
            UNION ALL SELECT f.id,f.store,f.name,lower(f.store||' '||f.name)||' '||coalesce(t.ru_search,''),
            coalesce(t.cat,'unknown'),'gesales',f.price,f.old,f.discount,
-           NULL,'unknown',f.days,NULL,f.observed::text,t.ru,NULL,NULL,'source_link_unverified'
+           NULL,'unknown',f.days,NULL,f.observed::text,"""+("NULL::text" if external else "t.ru")+""",NULL,NULL,'source_link_unverified'
            FROM madloba_deals_stage.four_live_v2 f
            LEFT JOIN (VALUES """+_md42_values+""") AS t(original,ru,cat,ru_search) ON f.name=t.original) AS md_four"""
 
