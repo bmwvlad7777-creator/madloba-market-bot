@@ -25993,6 +25993,183 @@ def _deals_import_main():
         parser.error("Импорт не подтверждён. Проверьте файл и подключение Deals ("+type(exc).__name__+")")
 
 
+# Deals Admin 518. Inert without configuration. Never changes Market webhook.
+_da518_lock=threading.Lock()
+_da518_cache=OrderedDict()
+
+@app.post('/deals-admin/telegram')
+def _deals_admin_518():
+    token=os.getenv('DEALS_ADMIN_BOT_TOKEN','').strip()
+    uid=os.getenv('DEALS_ADMIN_USER_ID','').strip()
+    password=os.getenv('MADLOBA_DEALS_IMPORT_PASSWORD','')
+    if not token or token.split(':')[0]==BOT_TOKEN.split(':')[0] or not re.fullmatch(r'[1-9][0-9]{0,18}',uid) or not password:
+        return '',503
+    owner=int(uid)
+    def mac(label):
+        return hmac.new(token.encode(),('deals518|'+uid+'|'+label).encode(),hashlib.sha256).hexdigest()
+    probe=request.headers.get('X-Deals-Probe','')
+    if not probe and not hmac.compare_digest(request.headers.get('X-Telegram-Bot-Api-Secret-Token','').encode(),mac('telegram').encode()):
+        return '',403
+    if not request.is_json or not request.content_length or request.content_length>131072:return '',400
+    data=request.get_json(silent=True)
+    if not isinstance(data,dict):return '',400
+    def connect():
+        import psycopg,tempfile
+        with tempfile.NamedTemporaryFile(mode='w',encoding='ascii') as ca:
+            ca.write('-----BEGIN CERTIFICATE-----\nMIIDxDCCAqygAwIBAgIUbLxMod62P2ktCiAkxnKJwtE9VPYwDQYJKoZIhvcNAQEL\nBQAwazELMAkGA1UEBhMCVVMxEDAOBgNVBAgMB0RlbHdhcmUxEzARBgNVBAcMCk5l\ndyBDYXN0bGUxFTATBgNVBAoMDFN1cGFiYXNlIEluYzEeMBwGA1UEAwwVU3VwYWJh\nc2UgUm9vdCAyMDIxIENBMB4XDTIxMDQyODEwNTY1M1oXDTMxMDQyNjEwNTY1M1ow\nazELMAkGA1UEBhMCVVMxEDAOBgNVBAgMB0RlbHdhcmUxEzARBgNVBAcMCk5ldyBD\nYXN0bGUxFTATBgNVBAoMDFN1cGFiYXNlIEluYzEeMBwGA1UEAwwVU3VwYWJhc2Ug\nUm9vdCAyMDIxIENBMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqQXW\nQyHOB+qR2GJobCq/CBmQ40G0oDmCC3mzVnn8sv4XNeWtE5XcEL0uVih7Jo4Dkx1Q\nDmGHBH1zDfgs2qXiLb6xpw/CKQPypZW1JssOTMIfQppNQ87K75Ya0p25Y3ePS2t2\nGtvHxNjUV6kjOZjEn2yWEcBdpOVCUYBVFBNMB4YBHkNRDa/+S4uywAoaTWnCJLUi\ncvTlHmMw6xSQQn1UfRQHk50DMCEJ7Cy1RxrZJrkXXRP3LqQL2ijJ6F4yMfh+Gyb4\nO4XajoVj/+R4GwywKYrrS8PrSNtwxr5StlQO8zIQUSMiq26wM8mgELFlS/32Uclt\nNaQ1xBRizkzpZct9DwIDAQABo2AwXjALBgNVHQ8EBAMCAQYwHQYDVR0OBBYEFKjX\nuXY32CztkhImng4yJNUtaUYsMB8GA1UdIwQYMBaAFKjXuXY32CztkhImng4yJNUt\naUYsMA8GA1UdEwEB/wQFMAMBAf8wDQYJKoZIhvcNAQELBQADggEBAB8spzNn+4VU\ntVxbdMaX+39Z50sc7uATmus16jmmHjhIHz+l/9GlJ5KqAMOx26mPZgfzG7oneL2b\nVW+WgYUkTT3XEPFWnTp2RJwQao8/tYPXWEJDc0WVQHrpmnWOFKU/d3MqBgBm5y+6\njB81TU/RG2rVerPDWP+1MMcNNy0491CTL5XQZ7JfDJJ9CCmXSdtTl4uUQnSuv/Qx\nCea13BX2ZgJc7Au30vihLhub52De4P/4gonKsNHYdbWjg7OWKwNv/zitGDVDB9Y2\nCMTyZKG3XEu5Ghl1LEnI3QmEKsqaCLv12BnVjbkSeZsMnevJPs1Ye6TjjJwdik5P\no/bKiIz+Fq8=\n-----END CERTIFICATE-----\n')
+            ca.flush()
+            return psycopg.connect(host='aws-0-eu-central-1.pooler.supabase.com',port=5432,dbname='postgres',
+                user='madloba_deals_stage_importer.ixbxzwmubeimpdhjbfhr',password=password,
+                sslmode='verify-full',sslrootcert=ca.name,connect_timeout=5)
+    def query(rows):
+        from psycopg.types.json import Jsonb
+        with connect() as db:
+            db.execute("SET LOCAL statement_timeout='15s'")
+            db.execute("SET LOCAL lock_timeout='3s'")
+            return db.execute("SELECT madloba_deals_stage.ops_513(%s,NULL)",(Jsonb(rows),)).fetchone()[0]
+    if probe:
+        nonce=data.get('probe')
+        if not isinstance(nonce,str) or not re.fullmatch('[0-9a-f]{48}',nonce) or not hmac.compare_digest(probe.encode(),mac('probe|'+nonce).encode()):
+            return '',403
+        try:
+            with connect() as db:
+                db.execute("SET LOCAL statement_timeout='4s'")
+                if not db.execute("SELECT current_user='madloba_deals_stage_importer' AND has_function_privilege(current_user,'madloba_deals_stage.ops_513(jsonb,text)','EXECUTE')").fetchone()[0]:
+                    return '',503
+            return mac('ready|'+nonce),200
+        except Exception as exc:
+            print('DEALS518 probe',type(exc).__name__,flush=True)
+            return '',503
+    base='https://api.telegram.org/'
+    def tg(method,files=None,**args):
+        res=requests.post(base+'bot'+token+'/'+method,data=args,files=files,timeout=(3,8),allow_redirects=False)
+        if res.status_code!=200:raise RuntimeError('Telegram request')
+        payload=res.json()
+        if not payload.get('ok'):raise RuntimeError('Telegram response')
+        return payload['result']
+    def send(text):
+        tg('sendMessage',chat_id=owner,text=text[:4000])
+    def validate(rows):
+        if not isinstance(rows,list) or not 1<=len(rows)<=2500:
+            raise ValueError('Нужен массив из 1–2500 строк.')
+        by_name={}
+        conflicted=set()
+        errors=[]
+        for i,row in enumerate(rows,1):
+            if not isinstance(row,dict):
+                errors.append(f'Строка {i}: не объект.')
+                continue
+            invalid=[]
+            item={}
+            for key in ('original','ru','en','uk'):
+                v=row.get(key)
+                if (not isinstance(v,str) or not v.strip() or len(v)>250
+                    or any(c in '<>' or unicodedata.category(c)=='Cc' for c in v)):
+                    invalid.append(key)
+                else:item[key]=v
+            if invalid:
+                errors.append(f"Строка {i}: проверь "+', '.join(invalid)+'.')
+                continue
+            name=item['original']
+            if name in conflicted:
+                errors.append(f'Строка {i}: конфликт дублей.')
+            elif name in by_name:
+                if by_name[name][1]!=item:
+                    errors.append(f'Строки {by_name[name][0]} и {i}: конфликт дублей.')
+                    conflicted.add(name)
+                    del by_name[name]
+                # Identical duplicates are safely ignored.
+            else:by_name[name]=(i,item)
+        return [item for _,item in by_name.values()],errors
+    def report(r):
+        lines=['Madloba Deals · '+str(sum(x['offers'] for x in r['stores']))+' предложений']
+        expected=set('Agrohub Ambari Carrefour Daily Europroduct Fresco Gastronome Georgita Goodwill Gvirila Ioli Kalata Libre Magniti Naturali Nikora SPAR'.split())|{'2 Nabiji'}
+        missing=expected-{x['label'] for x in r['stores']}
+        if missing:lines.append('⚠️ Нет в отчёте · '+', '.join(sorted(missing)))
+        if r['added'] is not None:lines.append(f"С прошлого отчёта +{r['added']} / ушло из выдачи {r['gone']}")
+        for x in r['stores']:
+            name,n,t=x['label'],x['offers'],x['age_min']
+            old=(r['prior'] or {}).get(name,0)
+            flags=[]
+            if t is None or t>=540 or t < -5:flags.append('проверить обновление')
+            if n==0 or n<old*0.7:flags.append('падение выдачи')
+            if x['expired']:flags.append('истёк срок')
+            lines.append(('⚠️ ' if flags else '')+f"{name} · {n} · {t if t is not None else '—'} мин "+', '.join(flags))
+        lines.append(f"На перевод {r['pending']}")
+        if r.get('memory_total'):lines.append(f"Словарь переводов · {r['memory_total']}")
+        if r.get('memory_restored'):lines.append(f"Автоматически восстановлено · {r['memory_restored']}")
+        if r.get('memory_pending'):
+            lines.append(f"⚠️ Уже переведено, но ещё не применено в БД · {r['memory_pending']}. Повторный перевод не нужен.")
+        return '\n'.join(lines)
+    def export(r):
+        # Do not export flags which invite leaving required fields blank.
+        rows=[dict(original=x['original'],stores=x.get('stores',''),ru='',uk='',en='' if x['need_en'] else x['original']) for x in r['queue']]
+        if not rows:return
+        tg('sendDocument',files={'document':('deals.json',json.dumps(rows,ensure_ascii=False).encode(),'application/json')},chat_id=owner,caption=f"Новых названий {len(rows)}. ОБЯЗАТЕЛЬНО заполни ВСЕ ru, en, uk в каждой строке. Не меняй original. Отправь JSON без подписи. Ошибочные строки не блокируют остальные.")
+    def private(m):
+        return m.get('chat',{}).get('type')=='private' and m['chat']['id']==owner and m.get('from',{}).get('id')==owner and 'forward_origin' not in m
+    m=data.get('message')
+    update=data.get('update_id')
+    if not isinstance(m,dict) or type(update)!=int or not private(m):return '',200
+    cmd=(m.get('text') or '').strip().split('@',1)[0].lower()
+    doc=m.get('document')
+    if not isinstance(doc,dict) and cmd not in ('/start','/report','/queue','/help','/id'):return '',200
+    key=(owner,update)
+    if not _da518_lock.acquire(blocking=False):return '',503
+    try:
+        state=_da518_cache.setdefault(key,{})
+        while len(_da518_cache)>64:_da518_cache.popitem(last=False)
+        if state.get('done'):return '',200
+        if isinstance(doc,dict):
+            if 'reply' not in state:
+                if not state.get('ack'):
+                    send('Файл получен. Проверяю переводы.')
+                    state['ack']=True
+                if doc.get('file_size',6000001)>6000000 or not (doc.get('file_name') or '').lower().endswith('.json'):
+                    state['reply']='Нужен JSON до 6 МБ.'
+                else:
+                    path=tg('getFile',file_id=doc['file_id'])['file_path']
+                    if not re.fullmatch(r'[A-Za-z0-9_./-]+',path) or '..' in path:raise RuntimeError('file path')
+                    res=requests.get(base+'file/bot'+token+'/'+path,timeout=(3,10),allow_redirects=False)
+                    if res.status_code!=200:raise RuntimeError('file download')
+                    try:
+                        if len(res.content)>6000000:raise ValueError()
+                        rows,errors=validate(json.loads(res.content.decode('utf-8-sig')))
+                    except (ValueError,RecursionError):
+                        state['reply']='Проверь JSON, кодировку UTF-8 и размер до 6 МБ. Нужен массив из 1–2500 строк.'
+                    else:
+                        if not rows:state['reply']='Нет корректных строк. '+' '.join(errors[:5])
+                        else:
+                            r=query(rows)
+                            state['reply']=(f"Сохранено в каталог {r['saved']} из {len(rows)}. Добавлено в словарь {r.get('memory_added',0)}. "
+                                f"Словарь: {r.get('memory_total',0)}. На перевод осталось {r['pending']}.")
+                            if r.get('memory_restored'):state['reply']+=f" Восстановлено {r['memory_restored']}."
+                            if r.get('memory_pending'):state['reply']+=f" Ещё не применено {r['memory_pending']}."
+                            if errors:state['reply']+=f" Ошибок: {len(errors)}. "+' '.join(errors[:5])
+            send(state['reply'])
+        elif cmd=='/id':send('Твой Telegram ID '+uid)
+        elif cmd=='/help':send('/report — отчёт по магазинам и файл переводов. /queue — очередь. Отправь заполненный JSON без подписи. Состояние запусков GitHub приходит в плановом отчёте.')
+        else:
+            r=query([])
+            if not state.get('sent'):
+                send(report(r) if cmd!='/queue' else f"На перевод {r['pending']}. В файле {len(r['queue'])}.")
+                state['sent']=True
+            export(r)
+        state.clear()
+        state['done']=True
+        return '',200
+    except Exception as exc:
+        print('DEALS518 processing',type(exc).__name__,flush=True)
+        if not state.get('warned'):
+            try:
+                send('⚠️ Не удалось завершить обработку. Возможна повторная доставка Telegram. Проверь /report перед повторной отправкой.')
+                state['warned']=True
+            except Exception:pass
+        return '',503
+    finally:
+        _da518_lock.release()
+
+
 def _mm_setup_guarded():
     try:
         _mm_setup_telegram()
