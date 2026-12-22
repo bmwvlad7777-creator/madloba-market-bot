@@ -25178,9 +25178,12 @@ SELECT id,store,name,CASE WHEN dmin<>dmax THEN search_text ELSE all_search END A
     # DEALS-514: bounded read-only catalog snapshot, and language-independent substring matching.
     # No writes, additional permissions, external translation service, or user-specific cached state.
     import datetime as _md514dt
-    _md514_lock=_stage_threading.Lock()
+    _md514_lock=_stage_threading.Condition()
     _md514_cache={}
+    _md515_refreshing=[False]
+    _md515_retry={}
     _md514_ttl=60.0
+    _md515_max_age=180.0
     _md514_limit=30000
 
     def _md514_fold(value):
@@ -25246,47 +25249,98 @@ SELECT id,store,name,CASE WHEN dmin<>dmax THEN search_text ELSE all_search END A
             return d.timestamp() if d.tzinfo is not None else None
         except (TypeError,ValueError,OverflowError):return None
 
+    def _md515_read_snapshot():
+        with closing(connect()) as c:
+            relation=catalogue_relation()
+            # Fetch the complete catalog only once (including safe source photo candidates).
+            sql="WITH catalog AS MATERIALIZED (SELECT * FROM "+relation+" LIMIT "+str(_md514_limit+1)+") "
+            if source_images():
+                pics="SELECT id::text,store::text,image_url FROM madloba_deals_stage.catalog_photo_urls_v1()"
+                if four_enabled():pics+=" UNION ALL SELECT id::text,store::text,image_url FROM "+ge_relation()
+                sql+=", photos AS MATERIALIZED (SELECT id,store,min(image_url) AS image_url FROM ("+pics+") src GROUP BY id,store) "
+                sql+="SELECT catalog.*,photos.image_url,to_char((now() AT TIME ZONE 'Asia/Tbilisi')::date + days::integer,'YYYY-MM-DD') AS end_date FROM catalog LEFT JOIN photos ON photos.id=catalog.id::text AND photos.store=catalog.store::text"
+            else:
+                sql+="SELECT catalog.*,NULL::text AS image_url,to_char((now() AT TIME ZONE 'Asia/Tbilisi')::date + days::integer,'YYYY-MM-DD') AS end_date FROM catalog"
+            # Only this single read gets a larger, bounded timeout. No global setting changes.
+            try:
+                with c.conn.transaction():
+                    c.conn.execute("SET LOCAL statement_timeout = 10000")
+                    rows=c.conn.execute(sql).fetchall()
+            except Exception:
+                c.failed=True
+                raise
+        if len(rows)>_md514_limit:raise RuntimeError('Deals catalog snapshot limit')
+        prepared=[]
+        for row in rows:
+            r=dict(row)
+            raw=_md514_fold(' '.join(str(r.get(k) or '') for k in ('name','name_ru','name_en','name_uk','search_text','store')))
+            latin=_md514_latin(raw)
+            prepared.append((r,raw,latin,frozenset(latin.split()),_md514_stamp(r.get('observed'))))
+        return prepared
+
+    # DEALS-515: refresh in the background when a short-lived verified snapshot
+    # is already available. One refresh per worker; never extend expiry on failure.
+    def _md515_refresh(key):
+        started=time.monotonic()
+        try:
+            prepared=_md515_read_snapshot()
+            with _md514_lock:
+                _md514_cache.clear()
+                _md514_cache.update(key=key,created=started,rows=prepared)
+                _md515_retry.clear()
+            print('PERF deals_snapshot515 ms=%.1f rows=%d worker=%d'%((time.monotonic()-started)*1000,len(prepared),os.getpid()),flush=True)
+            return prepared
+        except Exception as exc:
+            with _md514_lock:
+                _md515_retry.clear()
+                _md515_retry.update(key=key,until=time.monotonic()+10.0)
+            print('DEALS-515 refresh failed',type(exc).__name__,getattr(exc,'sqlstate',None),flush=True)
+            raise
+        finally:
+            with _md514_lock:
+                _md515_refreshing[0]=False
+                _md514_lock.notify_all()
+
+    def _md515_background(key):
+        try:
+            _md515_refresh(key)
+        except Exception:
+            # Already reported, and the previous snapshot retains its original hard age.
+            pass
+
     def _md514_snapshot():
-        # All rows are the already-approved visible/deduplicated view. The cache refreshes
-        # atomically; no old successful run is substituted for a failed refresh.
         key=(os.getenv('MADLOBA_DEALS_PG_DSN',''),source_images(),os.getenv('MADLOBA_DEALS_DEDUP','1'),os.getenv('MADLOBA_DEALS_FOUR','1'),os.getenv('MADLOBA_DEALS_RU08','1'))
         # Do not store the DSN itself in the cache key.
         key=(hashlib.sha256(key[0].encode()).digest(),*key[1:])
+        deadline=time.monotonic()+14.0
         with _md514_lock:
-            now=time.monotonic()
-            if _md514_cache.get('key')==key and now<_md514_cache.get('expiry',0):
-                return _md514_cache['rows']
-            started=now
-            with closing(connect()) as c:
-                relation=catalogue_relation()
-                # Fetch the complete catalog only once (including safe source photo candidates).
-                sql="WITH catalog AS MATERIALIZED (SELECT * FROM "+relation+" LIMIT "+str(_md514_limit+1)+") "
-                if source_images():
-                    pics="SELECT id::text,store::text,image_url FROM madloba_deals_stage.catalog_photo_urls_v1()"
-                    if four_enabled():pics+=" UNION ALL SELECT id::text,store::text,image_url FROM "+ge_relation()
-                    sql+=", photos AS MATERIALIZED (SELECT id,store,min(image_url) AS image_url FROM ("+pics+") src GROUP BY id,store) "
-                    sql+="SELECT catalog.*,photos.image_url,to_char((now() AT TIME ZONE 'Asia/Tbilisi')::date + days::integer,'YYYY-MM-DD') AS end_date FROM catalog LEFT JOIN photos ON photos.id=catalog.id::text AND photos.store=catalog.store::text"
-                else:
-                    sql+="SELECT catalog.*,NULL::text AS image_url,to_char((now() AT TIME ZONE 'Asia/Tbilisi')::date + days::integer,'YYYY-MM-DD') AS end_date FROM catalog"
-                # Only this single read gets a larger, bounded timeout. No global setting changes.
-                try:
-                    with c.conn.transaction():
-                        c.conn.execute("SET LOCAL statement_timeout = 10000")
-                        rows=c.conn.execute(sql).fetchall()
-                except Exception:
-                    c.failed=True
-                    raise
-            if len(rows)>_md514_limit:raise RuntimeError('Deals catalog snapshot limit')
-            prepared=[]
-            for row in rows:
-                r=dict(row)
-                raw=_md514_fold(' '.join(str(r.get(k) or '') for k in ('name','name_ru','name_en','name_uk','search_text','store')))
-                latin=_md514_latin(raw)
-                prepared.append((r,raw,latin,frozenset(latin.split()),_md514_stamp(r.get('observed'))))
-            _md514_cache.clear()
-            _md514_cache.update(key=key,expiry=time.monotonic()+_md514_ttl,rows=prepared)
-            print('PERF deals_snapshot514 ms=%.1f rows=%d'%((time.monotonic()-started)*1000,len(prepared)),flush=True)
-            return prepared
+            while True:
+                now=time.monotonic()
+                valid=(_md514_cache.get('key')==key and
+                       now-_md514_cache.get('created',float('-inf'))<_md515_max_age)
+                retrying=_md515_retry.get('key')==key and now<_md515_retry.get('until',0)
+                if valid:
+                    age=now-_md514_cache['created']
+                    rows=_md514_cache['rows']
+                    if age>=_md514_ttl and not _md515_refreshing[0] and not retrying:
+                        _md515_refreshing[0]=True
+                        try:
+                            _stage_threading.Thread(target=_md515_background,args=(key,),daemon=True,name='deals-515-refresh').start()
+                        except Exception:
+                            _md515_refreshing[0]=False
+                            _md514_lock.notify_all()
+                            print('DEALS-515 background start failed',flush=True)
+                    return rows
+                # No snapshot or hard expiry: do not expose expired catalogue.
+                if _md515_refreshing[0]:
+                    remaining=deadline-now
+                    if remaining<=0:raise TimeoutError('Deals snapshot refresh pending')
+                    _md514_lock.wait(remaining)
+                    continue
+                if retrying:raise RuntimeError('Deals refresh retry pending')
+                _md515_refreshing[0]=True
+                break
+        return _md515_refresh(key)
 
     def _md514_active(snapshot):
         now=_md514dt.datetime.now(_md514dt.timezone.utc)
@@ -25352,7 +25406,9 @@ SELECT id,store,name,CASE WHEN dmin<>dmax THEN search_text ELSE all_search END A
             clauses.append('discount >= ?')
             values.append(int(scope[3:])*100)
         if real_preview():
+            _md515_started=time.perf_counter()
             total,rows=_md514_page(args,limit,offset,snapshot)
+            print('PERF deals_search515 ms=%.1f matches=%d worker=%d'%((time.perf_counter()-_md515_started)*1000,total,os.getpid()),flush=True)
         else:
             if q.strip():
                 if real_preview():
