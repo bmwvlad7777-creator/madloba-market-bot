@@ -25444,6 +25444,9 @@ SELECT id,store,name,CASE WHEN dmin<>dmax THEN search_text ELSE all_search END A
                     rows=c.execute(page_sql,[lang]+values+[limit,offset]).fetchall()
                 else:
                     rows=c.execute('SELECT id,store,name,category,category_basis,price,old,discount,city,scope,days,bundle,observed,(SELECT title FROM translations t WHERE t.offer_id=offers.id AND t.original=offers.name AND t.lang=?) AS translated_name,(SELECT state FROM image_candidates m WHERE m.offer_id=offers.id) AS image_status FROM offers'+where+' ORDER BY '+orders[sort]+' LIMIT ? OFFSET ?',[lang]+values+[limit,offset]).fetchall()
+        return _md526_format_offers(rows,total,offset,lang)
+
+    def _md526_format_offers(rows,total,offset,lang):
         items=[]
         for row in rows:
             r=dict(row)
@@ -25477,6 +25480,62 @@ SELECT id,store,name,CASE WHEN dmin<>dmax THEN search_text ELSE all_search END A
         return {'items':items,'total':total,'next_offset':offset+len(items) if offset+len(items)<total else None,'private':True}
 
 
+    # DEALS-526: transfer only the default first page and global counts.
+    # The full search snapshot and all non-default requests retain their existing path.
+    def _md526_eligible(args):
+        defaults={'q':'','store':'','city':'all','scope':'','category':'','sort':'default','offset':'0','limit':'24'}
+        return (real_preview() and os.getenv('MADLOBA_DEALS_FAST_FIRST_PAGE','1')=='1'
+            and set(args)<=set(defaults)|{'lang'} and all(len(v)==1 for v in args.values())
+            and args.get('lang',['ru'])[0] in LANGS
+            and all(args.get(k,[v])[0]==v for k,v in defaults.items()))
+
+    def _md526_first_page(lang):
+        started=time.perf_counter()
+        with closing(connect()) as c:
+            relation=catalogue_relation()
+            translation={'ru':'p.name_ru','en':'p.name_en','uk':'p.name_uk','ka':'NULL::text'}[lang]
+            sql="WITH catalog AS MATERIALIZED (SELECT * FROM "+relation+" LIMIT "+str(_md514_limit+1)+"), "
+            sql+='page AS MATERIALIZED (SELECT * FROM catalog ORDER BY id::text COLLATE "C" LIMIT 24), '
+            if source_images():
+                pics="SELECT id::text,store::text,image_url FROM madloba_deals_stage.catalog_photo_urls_v1()"
+                if four_enabled():pics+=" UNION ALL SELECT id::text,store::text,image_url FROM "+ge_relation()
+                sql+="photos AS MATERIALIZED (SELECT id,store,min(image_url) AS image_url FROM ("+pics+") src GROUP BY id,store), "
+                photo="photos.image_url"
+                join=" LEFT JOIN photos ON photos.id=p.id::text AND photos.store=p.store::text"
+            else:
+                photo="NULL::text"
+                join=""
+            sql+="""page_rows AS MATERIALIZED (
+                SELECT p.id,p.store,p.name,p.category,p.category_basis,p.price,p.old,p.discount,
+                p.city,p.scope,p.days,p.bundle,p.observed,"""+translation+""" AS translated_name,
+                p.image_status,"""+photo+""" AS image_url,
+                to_char((now() AT TIME ZONE 'Asia/Tbilisi')::date + p.days::integer,'YYYY-MM-DD') AS end_date
+                FROM page p"""+join+""")
+                SELECT (SELECT count(*) FROM catalog) AS total,
+                (SELECT jsonb_object_agg(store,n) FROM
+                    (SELECT store,count(*) AS n FROM catalog GROUP BY store) s) AS stores,
+                (SELECT jsonb_object_agg(category,n) FROM
+                    (SELECT category,count(*) AS n FROM catalog GROUP BY category) c) AS categories,
+                (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id::text COLLATE "C") FROM page_rows p) AS items"""
+            try:
+                with c.conn.transaction():
+                    c.conn.execute("SET LOCAL statement_timeout = 10000")
+                    row=c.conn.execute(sql).fetchone()
+            except Exception:
+                c.failed=True
+                raise
+        total=int(row['total'])
+        stores=row['stores'] or {}
+        counts=row['categories'] or {}
+        items=row['items'] or []
+        if (total>_md514_limit or len(items)!=min(24,total)
+                or sum(stores.values())!=total or sum(counts.values())!=total):
+            raise RuntimeError('Deals first page consistency check')
+        offers=_md526_format_offers(items,total,0,lang)
+        print('PERF deals_first_page526 ms=%.1f total=%d items=%d'%((time.perf_counter()-started)*1000,total,len(items)),flush=True)
+        return ([{'store':k,'count':v} for k,v in sorted(stores.items())],
+                [{'id':k,'label':v,'count':counts[k]} for k,v in labels(lang).items() if counts.get(k)],offers)
+
     # DEALS-30B.1: one authenticated bootstrap request, one database connection.
     def bootstrap(db, args):
         started=time.perf_counter()
@@ -25485,7 +25544,20 @@ SELECT id,store,name,CASE WHEN dmin<>dmax THEN search_text ELSE all_search END A
         lang=args.get('lang',['ru'])[0]
         if lang not in LANGS:raise ValueError('Invalid language')
         args={k:list(v) for k,v in args.items()}
-        if real_preview():
+        fast=None
+        if _md526_eligible(args):
+            # Do not rebuild a catalogue when the existing snapshot is already fresh.
+            key=(hashlib.sha256(os.getenv('MADLOBA_DEALS_PG_DSN','').encode()).digest(),source_images(),os.getenv('MADLOBA_DEALS_DEDUP','1'),os.getenv('MADLOBA_DEALS_FOUR','1'),os.getenv('MADLOBA_DEALS_RU08','1'))
+            with _md514_lock:
+                warm=(_md514_cache.get('key')==key and time.monotonic()-_md514_cache.get('created',float('-inf'))<_md515_max_age)
+            if not warm:
+                try:fast=_md526_first_page(lang)
+                except Exception as exc:
+                    print('DEALS-526 first page fallback',type(exc).__name__,getattr(exc,'sqlstate',None),flush=True)
+        if fast is not None:
+            stores,categories,offers=fast
+            campaigns=[]
+        elif real_preview():
             from collections import Counter
             snapshot=_md514_snapshot()
             active=_md514_active(snapshot)
@@ -25520,7 +25592,7 @@ SELECT id,store,name,CASE WHEN dmin<>dmax THEN search_text ELSE all_search END A
     _BOOTSTRAP_CACHE_MAX=16
     _BOOTSTRAP_CACHE_BYTES=256*1024
     def cached_bootstrap(db,args):
-        if real_preview():return bootstrap(db,args)
+        if real_preview() and not _md526_eligible(args):return bootstrap(db,args)
         started=time.perf_counter()
         defaults={'q':'','store':'','scope':'','category':'','sort':'default','offset':'0','limit':'24'}
         allowed=set(defaults)|{'lang','city'}
@@ -25535,6 +25607,7 @@ SELECT id,store,name,CASE WHEN dmin<>dmax THEN search_text ELSE all_search END A
         if mode=='postgres' and not config():raise RuntimeError('stage disabled')
         fingerprint=hashlib.sha256(os.getenv('MADLOBA_DEALS_PG_DSN','').encode()).digest() if mode=='postgres' else b''
         key=(mode,real_preview(),source_images(),fingerprint,lang,city)
+        if real_preview():key+=tuple(os.getenv(k,'1') for k in ('MADLOBA_DEALS_DEDUP','MADLOBA_DEALS_FOUR','MADLOBA_DEALS_RU08'))
         with _bootstrap_cache_lock:
             now=time.monotonic()
             for k,(expiry,_) in list(_bootstrap_cache.items()):
