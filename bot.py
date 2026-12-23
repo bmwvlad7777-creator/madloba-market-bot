@@ -25182,8 +25182,14 @@ SELECT id,store,name,CASE WHEN dmin<>dmax THEN search_text ELSE all_search END A
     _md514_cache={}
     _md515_refreshing=[False]
     _md515_retry={}
-    _md514_ttl=60.0
-    _md515_max_age=180.0
+    # DEALS-525: warm one shared read-only snapshot per running worker.
+    # Switch off with MADLOBA_DEALS_WARM_CACHE=0 to restore original TTLs.
+    _md525_enabled=os.getenv('MADLOBA_DEALS_WARM_CACHE','1')=='1'
+    _md514_ttl=300.0 if _md525_enabled else 60.0
+    _md515_max_age=360.0 if _md525_enabled else 180.0
+    _md525_warm_guard=_stage_threading.Lock()
+    _md525_warm_thread=[None]
+    _md525_warm_pid=[None]
     _md514_limit=30000
 
     def _md514_fold(value):
@@ -25308,10 +25314,55 @@ SELECT id,store,name,CASE WHEN dmin<>dmax THEN search_text ELSE all_search END A
             # Already reported, and the previous snapshot retains its original hard age.
             pass
 
-    def _md514_snapshot():
+    def _md525_snapshot_key():
         key=(os.getenv('MADLOBA_DEALS_PG_DSN',''),source_images(),os.getenv('MADLOBA_DEALS_DEDUP','1'),os.getenv('MADLOBA_DEALS_FOUR','1'),os.getenv('MADLOBA_DEALS_RU08','1'))
         # Do not store the DSN itself in the cache key.
-        key=(hashlib.sha256(key[0].encode()).digest(),*key[1:])
+        return (hashlib.sha256(key[0].encode()).digest(),*key[1:])
+
+    def _md525_warm_once():
+        if not _md525_enabled or not real_preview() or not config():return 120.0
+        key=_md525_snapshot_key()
+        with _md514_lock:
+            now=time.monotonic()
+            fresh=(_md514_cache.get('key')==key and
+                   now-_md514_cache.get('created',float('-inf'))<_md514_ttl)
+            retrying=_md515_retry.get('key')==key and now<_md515_retry.get('until',0)
+            # Share the SAME single-flight gate with all request-driven refreshes.
+            if fresh or retrying or _md515_refreshing[0]:return 20.0
+            _md515_refreshing[0]=True
+        try:
+            print('PERF deals_warm525 start worker=%d'%os.getpid(),flush=True)
+            _md515_refresh(key)
+        except Exception:
+            # The existing refresh handler releases the gate and preserves hard expiry.
+            return 120.0
+        return 20.0
+
+    def _md525_warm_loop():
+        while _md525_enabled and real_preview() and config():
+            try:delay=_md525_warm_once()
+            except Exception as exc:
+                print('DEALS-525 warm loop',type(exc).__name__,flush=True)
+                delay=120.0
+            time.sleep(delay)
+
+    def _md525_start_warm():
+        if not _md525_enabled or not real_preview() or not config():return False
+        with _md525_warm_guard:
+            old=_md525_warm_thread[0]
+            if _md525_warm_pid[0]==os.getpid() and old is not None and old.is_alive():return False
+            try:
+                thread=_stage_threading.Thread(target=_md525_warm_loop,daemon=True,name='deals-525-warmer')
+                thread.start()
+                _md525_warm_thread[0]=thread
+                _md525_warm_pid[0]=os.getpid()
+                return True
+            except Exception as exc:
+                print('DEALS-525 warm startup',type(exc).__name__,flush=True)
+                return False
+
+    def _md514_snapshot():
+        key=_md525_snapshot_key()
         deadline=time.monotonic()+14.0
         with _md514_lock:
             while True:
@@ -25858,7 +25909,7 @@ SELECT id,store,name,CASE WHEN dmin<>dmax THEN search_text ELSE all_search END A
         return True
 
 
-    return types.SimpleNamespace(classify=classify, search_text=search_text, config=config, Gateway=Gateway, market_html=market_html, pilot_command=pilot_command, server=server, DB=DB, SLOTS=SLOTS, issue=issue, read_token=read_token, deals_page=deals_page)
+    return types.SimpleNamespace(classify=classify, search_text=search_text, config=config, Gateway=Gateway, market_html=market_html, pilot_command=pilot_command, server=server, DB=DB, SLOTS=SLOTS, issue=issue, read_token=read_token, deals_page=deals_page, start_warm=_md525_start_warm)
 
 # DEALS-29A: cache compressed pilot HTML; no new bot or scheduler.
 from functools import lru_cache as _md29_cache
@@ -26198,6 +26249,9 @@ elif os.environ.get("MM_LISTING_LIFECYCLE_ONCE", "").strip() == "1":
     print("MADLOBA CRON MODE: startup side effects skipped")
 else:
 
+    if _md27 is not None:
+        try:_md27.start_warm()
+        except Exception as exc:print('DEALS-525 warm startup',type(exc).__name__,flush=True)
     threading.Thread(target=_mm_setup_guarded,name="mm-telegram-init",daemon=True).start()
     print("MM APP START-06 ready",flush=True)
 
