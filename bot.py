@@ -24528,7 +24528,7 @@ def _mm_setup_telegram():
 
 # DEALS-28B: single-file, closed pilot; no external files or database writes.
 def _md28b_create_pilot():
-    import sqlite3, types
+    import sqlite3, types, os
     from contextlib import closing
 
     """Versioned, provisional category mapping and multilingual search terms. No product title translations."""
@@ -25924,8 +25924,8 @@ if not _DEALS_IMPORT_MODE and os.environ.get("MADLOBA_DEALS_PILOT", "1") == "1":
         if _md27_candidate.config() is not None:
             app.wsgi_app = _md27_candidate.Gateway(app.wsgi_app, validate_telegram_init_data)
             _md27 = _md27_candidate
-    except Exception:
-        print("DEALS-27A pilot unavailable; Market remains enabled")
+    except Exception as exc:
+        print("DEALS-27A pilot unavailable; Market remains enabled",type(exc).__name__,flush=True)
 
 def _deals_feed_rows(path, pilot):
     """Validate the complete CSV locally before opening a database transaction."""
